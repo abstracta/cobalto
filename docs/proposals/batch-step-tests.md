@@ -423,7 +423,7 @@ A fixed record is measured in bytes, and a text file in a repository is UTF-8. `
 - **With `utf-8`.** A field boundary can fall inside a character. The comparison is still byte for byte, so the verdict is right, but the diff shows a replacement character at the cut.
 - **`BINARY` files** are never converted.
 
-The same setting should also decide how the CLI shows the actual values that the `A` records carry. Today it decodes the results file as Latin-1, whatever the data. A program whose UTF-8 source moves `MUÑOZ` to a field reads `MUÃOZ` in the console, with an invisible control byte after the `Ã` (appendix A.10). That is a defect of its own, independent of this feature.
+The same setting should also decide how the CLI shows the actual values that the `A` records carry. Today it decodes the results file as Latin-1, whatever the data. A program whose UTF-8 source moves `MUÑOZ` to a field reads `MUÃOZ` in the console, with an invisible control byte after the `Ã` (appendix A.10). That is a defect of its own, independent of this feature: [abstracta/cobalto#52](https://github.com/abstracta/cobalto/issues/52), which also covers test descriptions that lose bytes.
 
 ## 7. New messages
 
