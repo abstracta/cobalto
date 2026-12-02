@@ -14,6 +14,7 @@ import support
 from support import TempDirTestCase, fixed, line_of
 
 from cobalto import coverage
+from cobalto.cobolgen import CobolWriter
 from cobalto.cobparse import Program
 from cobalto.coverage import HIT_ITEM, NO_PARA, Plan
 from cobalto.messages import SCHEMA, VERSION
@@ -157,6 +158,35 @@ class PlanUnitTest(PlanTestCase):
         """)
         for verb in ("MOVE", "STOP"):
             self.assertEqual(self.inserts_before(self.unit(verb)), [add_line(self.unit(verb).idx)])
+
+    # The CALL to the collector would set RETURN-CODE to zero right before the program returns.
+    RC_BODY = """
+        MAIN-PARA.
+            MOVE 12 TO RETURN-CODE.
+            GOBACK.
+    """
+    KEPT_FLUSH = [f"MOVE RETURN-CODE TO {coverage.RC_ITEM}", *coverage.FLUSH_LINES,
+                  f"MOVE {coverage.RC_ITEM} TO RETURN-CODE"]
+
+    def test_a_plan_that_keeps_return_code_saves_it_around_the_collector(self):
+        self.prog, self.src = self.parse_body(self.RC_BODY)
+        self.plan = Plan(self.prog, keep_rc=True)
+        self.assertEqual(self.inserts_before(self.unit("GOBACK"))[1:], self.KEPT_FLUSH)
+        w = CobolWriter()
+        self.plan.emit_flush(w)
+        self.assertEqual([ln.strip() for ln in w.lines], [ln.strip() for ln in self.KEPT_FLUSH])
+
+    def test_a_plan_that_keeps_return_code_declares_where_to_save_it(self):
+        self.prog, self.src = self.parse_body(self.RC_BODY)
+        for keep in (False, True):
+            with self.subTest(keep_rc=keep):
+                w = CobolWriter()
+                Plan(self.prog, keep_rc=keep).emit_ws(w)
+                self.assertEqual(any(coverage.RC_ITEM in ln for ln in w.lines), keep)
+
+    def test_by_default_the_plan_generates_nothing_about_return_code(self):
+        self.plan_body(self.RC_BODY)
+        self.assertEqual(self.inserts_before(self.unit("GOBACK"))[1:], coverage.FLUSH_LINES)
 
     def test_program_that_ends_in_goback_ends_with_exit(self):
         plan = self.plan_body("""
