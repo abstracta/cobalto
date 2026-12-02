@@ -1,16 +1,18 @@
 """Unit tests for cobalto.commands: what 'test' and 'report' leave in build/
-when they stop with an error before compiling or reading anything. The
-compile-and-run cycle needs a COBOL compiler and is covered by
-tests/cli/selftest.py."""
+when they stop with an error before compiling or reading anything, and the
+errors of 'debug' before it compiles. The compile-and-run cycle needs a
+COBOL compiler and is covered by tests/cli/selftest.py."""
 import argparse
+import contextlib
+import io
 import json
 import os
 import unittest
 
-import support  # noqa: F401  (puts src/ on sys.path)
-from support import TempDirTestCase
+import support
+from support import TempDirTestCase, fixed
 
-from cobalto.commands import cmd_report, cmd_test, error_reports
+from cobalto.commands import cmd_debug, cmd_report, cmd_test, error_reports
 from cobalto.messages import CobaltoError
 
 OLD = "from an earlier run\n"
@@ -101,6 +103,58 @@ class ErrorReportsTest(TempDirTestCase):
         self.assertEqual((run["ok"], run["profile"], run["error"]["code"]), (False, None, "CBLT-E106"))
         self.assertIn('<error message="CBLT-E106: manifest', self.read("junit.xml"))
         self.assertEqual([self.read(n) for n in COVERAGE], [OLD] * len(COVERAGE))
+
+
+class DebugSuiteLeftOutTest(TempDirTestCase):
+    """debug of an external suite left out of the run (CBLT-W311) says so
+    (CBLT-E502), instead of saying that the suite does not exist. Both
+    errors are raised before anything is compiled."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("src/PLAIN.cbl", fixed(support.program_text("MAIN-PARA.\n    GOBACK.", program_id="PLAIN")))
+        self.write("src/ACCTSRC.cbl", fixed(support.program_text(
+            "MAIN-PARA.\n    EXEC SQL COMMIT END-EXEC\n    GOBACK.", program_id="ACCTUPD")))
+        self.write("src/OTHERSQL.cbl", fixed(support.program_text(
+            "MAIN-PARA.\n    EXEC SQL ROLLBACK END-EXEC\n    GOBACK.", program_id="OTHERSQL")))
+        self.suite("TSTA", "           CALL 'ACCTUPD'\n           CALL 'OTHERSQL'\n")
+        self.suite("TSTB", "           CALL 'PLAIN'\n")
+        self.write("cblt.json", json.dumps({}))
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+
+    def suite(self, name, body):
+        self.write(f"tests/{name}.cblt", f"       TESTSUITE {name} 'x'\n\n       TESTCASE 'runs'\n{body}")
+
+    def debug(self, suite, profile=None):
+        err = io.StringIO()
+        with self.assertRaises(CobaltoError) as e, contextlib.redirect_stderr(err):
+            cmd_debug(argparse.Namespace(config="cblt.json", profile=profile, suite=suite, verbose=False))
+        return e.exception, err.getvalue()
+
+    def test_a_suite_left_out_gives_e502_with_every_program_it_calls(self):
+        e, err = self.debug("tsta")
+        self.assertEqual(e.code, "E502")
+        self.assertEqual(str(e), "CBLT-E502: debug: suite 'TSTA' cannot be debugged with profile "
+                                 f"'gnucobol-debug': it is left out of the run because the build does not include "
+                                 f"{os.path.join('src', 'ACCTSRC.cbl')}, {os.path.join('src', 'OTHERSQL.cbl')}, "
+                                 "which it calls (CBLT-W311); a program with EXEC SQL is tested with an in-program "
+                                 "suite (PROGRAM and MOCK SQL)")
+        self.assertIn("CBLT-W311: TSTA is left out of the run", err)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, ".vscode")))
+
+    def test_a_suite_that_does_not_exist_is_still_e500_and_the_list_has_only_suites_that_run(self):
+        e, _ = self.debug("nope")
+        self.assertEqual(e.code, "E500")
+        self.assertEqual(str(e), "CBLT-E500: debug: suite 'nope' does not exist; available: TSTB")
+
+    def test_with_a_precompiler_the_suite_is_not_left_out(self):
+        self.write("cblt.json", json.dumps({"profiles": {"pre": {"extends": "gnucobol-debug",
+                                                                 "exec_sql": "precompiler"}}}))
+        e, err = self.debug("nope", profile="pre")
+        self.assertEqual(str(e), "CBLT-E500: debug: suite 'nope' does not exist; available: TSTA, TSTB")
+        self.assertNotIn("CBLT-W311", err)
 
 
 if __name__ == "__main__":

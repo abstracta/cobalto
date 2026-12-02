@@ -42,6 +42,7 @@ MESSAGES = {
     "E407": "MOCK and VERIFY are only valid in a suite with PROGRAM (in-program mode): {file}:{line}",
     "E500": "debug: suite '{suite}' does not exist; available: {available}",
     "E501": "debug: profile '{profile}' is remote; a local profile with -g is needed (for example gnucobol-debug)",
+    "E502": "debug: suite '{suite}' cannot be debugged with profile '{profile}': it is left out of the run because the build does not include {programs}, which it calls (CBLT-W311); a program with EXEC SQL is tested with an in-program suite (PROGRAM and MOCK SQL)",
     "E600": "suggest: no AI backend ({detail}); see the \"ai\" field in cblt.json or --backend",
     "E601": "suggest: the {backend} backend failed: {detail}",
     "E602": "suggest: the model's answer contains no suite (TESTSUITE); saved to {path}",

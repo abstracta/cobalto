@@ -152,9 +152,16 @@ def cmd_debug(a):
     if "remote" in prof:
         raise CobaltoError("E501", profile=pname)
     build = cfg["build"]
-    names = [s.id for s in generate(cfg, prof).suites]
+    every = generate(cfg, prof)
+    names = [s.id for s in every.suites]
     suite = a.suite.upper()
     if suite not in names:
+        # a suite left out of the run (CBLT-W311) exists, but there is no
+        # executable to debug for it with this profile
+        left = {x["id"]: x for x in every.left_out}
+        if suite in left:
+            programs = ", ".join(c["program"] for c in left[suite]["calls"])
+            raise CobaltoError("E502", suite=suite, profile=pname, programs=programs)
         raise CobaltoError("E500", suite=a.suite, available=", ".join(names))
     # driver with only the requested suite
     gen = generate(cfg, prof, suite)

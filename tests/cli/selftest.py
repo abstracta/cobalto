@@ -1108,6 +1108,23 @@ def e501(p):
     base_project(p)
 
 
+@scenario("E502", "debug of an external suite left out of the run because it calls a program left out of the build",
+          args=("debug", "--suite", "tstaext"), rc=2,
+          expect=("CBLT-W311: TSTAEXT is left out of the run",
+                  "CBLT-E502: debug: suite 'TSTAEXT' cannot be debugged with profile 'gnucobol-debug': it is left "
+                  "out of the run because the build does not include src/ACCTUPD.cbl, which it calls (CBLT-W311)"),
+          absent=("CBLT-E500", "does not exist", "debugging TSTAEXT"))
+def e502(p):
+    """The suite exists, so the error is not E500: it is left out with this
+    profile, and nothing is compiled for it."""
+    base_project(p)
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
+    p.write("tests/A.cblt", SUITE_CALLS_SQL)
+    r = subprocess.run([*CLI, "debug", "--suite", "TSTCALC"], cwd=p.root, capture_output=True, text=True,
+                       timeout=600)
+    assert r.returncode == 0 and "debugging TSTCALC" in r.stdout, r.stdout + r.stderr
+
+
 # --- E6xx / W60x: suggest -------------------------------------------------
 NO_KEY = {"ANTHROPIC_API_KEY": ""}
 
