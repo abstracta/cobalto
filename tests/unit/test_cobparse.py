@@ -1078,6 +1078,32 @@ SORTING = """
         END-RETURN.
 """
 
+# A SORT of a table (COBOL 2002) has no files, so nothing to warn about.
+SORT_TABLE = """
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. SORTTAB.
+    ENVIRONMENT DIVISION.
+    INPUT-OUTPUT SECTION.
+    FILE-CONTROL.
+        SELECT TAB-FILE ASSIGN TO "tab.dat".
+    DATA DIVISION.
+    FILE SECTION.
+    FD  TAB-FILE.
+    01  TAB-REC                   PIC X(7).
+    WORKING-STORAGE SECTION.
+    01  WS-TABLE.
+        05  WS-ENTRY OCCURS 3 TIMES.
+            10  WS-KEY            PIC X(4).
+            10  WS-VAL            PIC 9(3).
+    PROCEDURE DIVISION.
+    MAIN-PARA.
+        OPEN INPUT TAB-FILE
+        READ TAB-FILE INTO WS-ENTRY(1)
+        CLOSE TAB-FILE
+        SORT WS-ENTRY ON ASCENDING KEY WS-KEY
+        STOP RUN.
+"""
+
 
 class SiteTest(TempDirTestCase):
     """Statements the in-program mode can mock: files, CALL, SQL, clock."""
@@ -1098,6 +1124,10 @@ class SiteTest(TempDirTestCase):
 
     def test_a_program_without_sort_has_no_sort_files(self):
         prog, _ = self.parse(INVENTORY)
+        self.assertEqual(prog.sort_files(), [])
+
+    def test_a_sort_of_a_table_has_no_sort_files(self):
+        prog, _ = self.parse(SORT_TABLE)
         self.assertEqual(prog.sort_files(), [])
 
     def details(self, op):

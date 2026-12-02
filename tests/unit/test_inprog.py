@@ -17,7 +17,7 @@ from cobalto import coverage, inprog
 from cobalto.cobparse import Program
 from cobalto.dsl import COUNTER_DIGITS, MAX_VERIFY_COUNT, RC_SAVE, parse_dsl
 from cobalto.inprog import InProgramError
-from test_cobparse import SORTING
+from test_cobparse import SORT_TABLE, SORTING
 
 RC_PROGRAM = program_text("""
     MAIN-PARA.
@@ -588,9 +588,9 @@ class SortFilesTest(TempDirTestCase):
     writes (CBLT-W312), and a MOCK FILE on a file with no statement to
     replace has no effect at all (CBLT-W304)."""
 
-    def warnings(self, block):
-        prog_path, source = self.write_cobol(SORTING, "PROG.cbl")
-        self.sort_line = next(n for n, ln in enumerate(source.splitlines(), 1) if "SORT WORK-FILE" in ln)
+    def warnings(self, block, program=SORTING):
+        prog_path, source = self.write_cobol(program, "PROG.cbl")
+        self.sort_line = next((n for n, ln in enumerate(source.splitlines(), 1) if "SORT WORK-FILE" in ln), None)
         suite = parse_dsl(self.write("SUITE.cblt", fixed(f"""
             TESTSUITE TSTSORT 'Sort files'
             PROGRAM PROG
@@ -637,6 +637,9 @@ class SortFilesTest(TempDirTestCase):
         out = self.warnings("    MOCK FILE WORK-FILE\n    END-MOCK")
         self.assertEqual(out, ["CBLT-W304: there are no input-output (WORK-FILE) statements in SORTING; "
                                "the MOCK has no effect"])
+
+    def test_a_sort_of_a_table_does_not_warn(self):
+        self.assertEqual(self.warnings("    MOCK FILE TAB-FILE\n    END-MOCK", SORT_TABLE), [])
 
 
 if __name__ == "__main__":
