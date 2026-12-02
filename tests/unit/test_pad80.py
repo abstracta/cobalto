@@ -163,5 +163,28 @@ class Pad80CommandTest(TempDirTestCase):
         self.assertIn("warning:", err)
 
 
+
+class Pad80NotUtf8Test(TempDirTestCase):
+    """A source saved in Latin-1 keeps its bytes, and each of its lines takes
+    80 bytes: one per character."""
+
+    SOURCE = ('       IDENTIFICATION DIVISION.\n'
+              '      * Programa en Latin-1: año, señal.\n'
+              '           DISPLAY "MUÑOZ".\n').encode("latin-1")
+
+    def test_every_byte_is_kept_and_each_line_takes_80_bytes(self):
+        src = os.path.join(self.tmp, "LATPROG.cbl")
+        with open(src, "wb") as fh:
+            fh.write(self.SOURCE)
+        dst = os.path.join(self.tmp, "out", "LATPROG.CBL")
+        os.makedirs(os.path.dirname(dst))
+        self.assertEqual(pad80_file(src, dst), [])
+        with open(dst, "rb") as fh:
+            lines = fh.read().split(b"\n")
+        self.assertEqual(lines[-1], b"")
+        self.assertEqual([line.rstrip() for line in lines[:-1]], self.SOURCE.splitlines())
+        self.assertEqual({len(line) for line in lines[:-1]}, {80})
+
+
 if __name__ == "__main__":
     unittest.main()

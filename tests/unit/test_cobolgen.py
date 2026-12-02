@@ -1,12 +1,14 @@
 """Unit tests for cobalto.cobolgen: the writer of the generated COBOL, which
 counts columns and field lengths in bytes (a compiler does: GnuCOBOL 3.2
-cuts a fixed-format line at its 72nd byte)."""
+cuts a fixed-format line at its 72nd byte), and how a source that is not
+UTF-8 keeps its bytes on the way to the generated COBOL."""
 import re
 import unittest
 
 import support  # noqa: F401  (puts src/ on sys.path)
+from support import TempDirTestCase
 
-from cobalto.cobolgen import CobolWriter, cut, width
+from cobalto.cobolgen import CobolWriter, cut, open_source, shown, width
 
 MOVE_PIECE = re.compile(r'^\s+MOVE "(?P<part>[^"]*)" TO (?P<target>[A-Z-]+)\((?P<pos>\d+):(?P<len>\d+)\)$')
 
@@ -35,6 +37,55 @@ class WidthAndCutTest(unittest.TestCase):
         self.assertEqual(cut("€€", 5), "€")
         self.assertEqual(cut("a😀b", 4), "a")
         self.assertEqual(cut("a😀b", 5), "a😀")
+
+
+class SourceBytesTest(TempDirTestCase):
+    """A byte that is not part of a valid UTF-8 character, such as the D1 of
+    an Ñ saved in Latin-1, is read as a lone surrogate and written back as
+    the same byte."""
+
+    # Latin-1 Ñ, a valid UTF-8 é, a UTF-8 lead byte with nothing after it, FF
+    MIXED = b'MOVE "MU\xd1OZ" TO WS-NAME. \xc3\xa9 \xc3 \xff\n'
+
+    def test_every_byte_survives_a_read_and_a_write(self):
+        with open_source(self.write_bytes("IN.cbl", self.MIXED)) as fh:
+            text = fh.read()
+        self.assertIn("MU\udcd1OZ", text)
+        with open_source(self.write_bytes("OUT.cbl", b""), "w") as fh:
+            fh.write(text)
+        self.assertEqual(self.read_bytes("OUT.cbl"), self.MIXED)
+
+    def test_width_counts_a_kept_byte_as_one(self):
+        self.assertEqual(width("MU\udcd1OZ"), 5)
+        self.assertEqual(width("Ñ\udcd1"), 3)
+
+    def test_cut_keeps_a_kept_byte_that_fits(self):
+        self.assertEqual(cut("MU\udcd1OZ", 3), "MU\udcd1")
+        self.assertEqual(cut("MU\udcd1OZ", 2), "MU")
+        # cutting the UTF-8 of the text and decoding it again would drop
+        # the D1, which is not UTF-8, from the middle of the piece
+        self.assertEqual(cut("\udcd1O\udcd1Z", 3), "\udcd1O\udcd1")
+
+    def test_cut_still_never_splits_a_character_next_to_a_kept_byte(self):
+        self.assertEqual(cut("\udcd1Ñ", 2), "\udcd1")
+        self.assertEqual(cut("\udcd1Ñ", 3), "\udcd1Ñ")
+
+    def test_shown_reads_a_kept_byte_as_latin1(self):
+        self.assertEqual(shown("MU\udcd1OZ"), "MUÑOZ")
+        self.assertEqual(shown("año, \udcd1"), "año, Ñ")
+        self.assertEqual(shown("MUÑOZ"), "MUÑOZ")
+        self.assertEqual(shown("\udc80\udcff"), "\x80\xff")
+
+    def test_a_line_of_72_columns_with_kept_bytes_fits(self):
+        w = CobolWriter()
+        line = '           MOVE "MU\udcd1OZ" TO WS-NAME'.ljust(72, ".")
+        w.raw(line)
+        self.assertEqual(w.lines, [line])
+
+    def test_move_literal_counts_a_kept_byte_as_one(self):
+        w = CobolWriter()
+        w.move_literal("MU\udcd1OZ", "CBLT-ACT")
+        self.assertEqual(pieces(w), [("MU\udcd1OZ", 1, 5)])
 
 
 class MoveLiteralTest(unittest.TestCase):

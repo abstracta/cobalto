@@ -1,7 +1,8 @@
 """Unit tests for cobalto.commands: what 'test' and 'report' leave in build/
 when they stop with an error before compiling or reading anything, how
-'report' reads text outside ASCII, and the errors of 'debug' before it
-compiles. The compile-and-run cycle needs a COBOL compiler and is covered by
+'report' reads text outside ASCII, the errors of 'debug' before it
+compiles, and what 'suggest' and 'parse' show of a program that is not
+UTF-8. The compile-and-run cycle needs a COBOL compiler and is covered by
 tests/cli/selftest.py."""
 import argparse
 import contextlib
@@ -13,7 +14,8 @@ import unittest
 import support
 from support import TempDirTestCase, fixed
 
-from cobalto.commands import cmd_debug, cmd_report, cmd_test, error_reports
+from cobalto import messages
+from cobalto.commands import cmd_debug, cmd_parse, cmd_report, cmd_suggest, cmd_test, error_reports
 from cobalto.messages import CobaltoError
 
 OLD = "from an earlier run\n"
@@ -206,6 +208,51 @@ class DebugSuiteLeftOutTest(TempDirTestCase):
         e, err = self.debug("nope", profile="pre")
         self.assertEqual(str(e), "CBLT-E500: debug: suite 'nope' does not exist; available: TSTA, TSTB")
         self.assertNotIn("CBLT-W311", err)
+
+
+
+LATIN1_PROGRAM = fixed(support.program_text("""
+    MAIN-PARA.
+        MOVE "MUÑOZ" TO WS-NAME
+        GOBACK.
+""", data="01  WS-NAME                   PIC X(5).", program_id="LATPROG")).encode("latin-1")
+
+
+class SourceNotUtf8Test(TempDirTestCase):
+    """A program saved in Latin-1 reaches a prompt and the JSON of 'parse'
+    as text: its bytes outside UTF-8 show as their Latin-1 characters."""
+
+    def setUp(self):
+        super().setUp()
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+        self.write("cblt.json", json.dumps({}))
+
+    def test_suggest_writes_the_prompt_in_utf8(self):
+        self.write_bytes(os.path.join("src", "LATPROG.cbl"), LATIN1_PROGRAM)
+        args = argparse.Namespace(config="cblt.json", program="LATPROG", rounds=1, max_cases=None, backend=None,
+                                  command=None, model=None, out=None, profile=None, mode=None,
+                                  fill_expected=False, dry_run=True, verbose=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cmd_suggest(args)
+        with open(os.path.join(self.tmp, "build", "ai", "LATPROG.round1.prompt.txt"), encoding="utf-8") as fh:
+            prompt = fh.read()
+        self.assertIn('MOVE "MUÑOZ" TO WS-NAME', prompt)
+
+    def test_parse_json_shows_the_source_it_quotes(self):
+        path = self.write_bytes("LATPROG.cbl", LATIN1_PROGRAM.replace(
+            b"PROCEDURE DIVISION.", b'COPY "LAT\xd1COPY".\n       PROCEDURE DIVISION.'))
+        out = io.StringIO()
+        saved, messages.JSON_OUT = messages.JSON_OUT, out
+        self.addCleanup(setattr, messages, "JSON_OUT", saved)
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = cmd_parse(argparse.Namespace(config="cblt.json", files=[path]))
+        self.assertEqual(rc, 2)
+        error = json.loads(out.getvalue())["errors"][0]
+        self.assertEqual(error["code"], "CBLT-E404")
+        self.assertIn("copybook 'LATÑCOPY' not found", error["message"])
+        out.getvalue().encode("utf-8")
 
 
 if __name__ == "__main__":

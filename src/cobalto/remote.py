@@ -7,6 +7,7 @@ import shlex
 import shutil
 import sys
 
+from .cobolgen import open_source
 from .messages import SCHEMA, VERSION, CobaltoError, msg
 from .model import Generated, SuiteRef
 from .pad80 import Pad80Error, pad80_text
@@ -75,7 +76,7 @@ def stage_remote(cfg, prof, fmt, driver, gen_files, legacy_files, sources):
             ext = prof["copybook_ext"]
         elif f in programs and prof.get("source_ext") and ext.lower() not in (".sco",):
             ext = prof["source_ext"]       # e.g. ".COB": what the host's compile command accepts
-        with open(f, encoding="utf-8", errors="replace") as fh:
+        with open_source(f) as fh:      # every byte reaches the host unchanged
             text = fh.read()
         if prof.get("split_lib") and f in lib_files and f not in copybooks:
             # one source per program, for compilers that do not accept
@@ -95,7 +96,7 @@ def stage_remote(cfg, prof, fmt, driver, gen_files, legacy_files, sources):
                 raise CobaltoError("E203", detail=str(e))
             for w in warns:
                 print(msg("W303", detail=w), file=sys.stderr)
-        with open(os.path.join(stage, name), "w", encoding="utf-8", newline="\n") as fh:
+        with open_source(os.path.join(stage, name), "w", newline="\n") as fh:
             fh.write(text)
         names.append(name)
         if is_program:

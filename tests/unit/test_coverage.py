@@ -1315,5 +1315,50 @@ class ExampleProgramsTest(unittest.TestCase):
         self.assertIn("WS-REM-400 = ZERO true", labels)
 
 
+
+class SourceNotUtf8Test(PlanTestCase):
+    """The labels of the branches quote the source. For a program saved in
+    Latin-1 they show its characters, and reach map.json, results.json and
+    the console as text, not as the bytes kept for the generated COBOL."""
+
+    def setUp(self):
+        super().setUp()
+        source = fixed(support.program_text("""
+            MAIN-PARA.
+                EVALUATE WS-FLAG
+                    WHEN "Ñ"
+                        CONTINUE
+                END-EVALUATE
+                IF WS-FLAG = "Ç" OR WS-A > 1
+                    CONTINUE
+                END-IF
+                GOBACK.
+        """))
+        self.prog = Program(self.write_bytes("PROG.cbl", source.encode("latin-1")), [])
+        self.plan = Plan(self.prog)
+        self.src = source
+
+    def test_the_labels_show_the_characters(self):
+        labels = self.labels(self.unit("EVALUATE")) + self.labels(self.unit("IF"))
+        self.assertIn('WHEN "Ñ"', labels)
+        self.assertIn('WS-FLAG = "Ç" true', labels)
+        self.assertIn('WS-FLAG = "Ç" false', labels)
+
+    def test_the_map_and_the_report_are_utf8_text(self):
+        path = os.path.join(self.tmp, "map.json")
+        coverage.save_map({"SAMPLE": self.plan.to_json("PROG.cbl")}, path)
+        with open(path, encoding="utf-8") as fh:
+            labels = [b["label"] for b in coverage.load_map(path)["SAMPLE"]["branches"]]
+        self.assertIn('WHEN "Ñ"', labels)
+        # the EVALUATE ran and none of its branches did: they are listed
+        summary = coverage.summarize({"SAMPLE": self.plan.to_json("PROG.cbl")},
+                                     {"SAMPLE": {self.unit("EVALUATE").idx: 1}})
+        self.assertIn('WHEN "Ñ"', summary[0]["rows"][0]["missed_branches"][0])
+        json.dumps(summary, ensure_ascii=False).encode("utf-8")
+        lines = []
+        coverage.print_report(summary, out=lines.append)
+        self.assertIn('WHEN "Ñ"', "\n".join(lines))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1855,5 +1855,48 @@ class HasExecSqlTest(TempDirTestCase):
         self.assertFalse(self.has("MAIN-PARA.\n    EXEC CICS RETURN END-EXEC."))
 
 
+
+LATIN1_PROGRAM = fixed(support.program_text("""
+    * Programa en Latin-1: año, señal
+    MAIN-PARA.
+        MOVE "MUÑOZ" TO WS-NAME
+        GOBACK.
+""", data="01  WS-NAME                   PIC X(5).\n    COPY LATCOPY.\n", program_id="LATPROG")).encode("latin-1")
+LATIN1_COPYBOOK = fixed("""
+    01  WS-CITY                   PIC X(6) VALUE "MÁLAGA".
+""").encode("latin-1")
+
+
+class SourceNotUtf8Test(TempDirTestCase):
+    """A program and a copybook saved in Latin-1: every line keeps its bytes
+    (cobolgen.open_source), so the copies that are generated from them do."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_bytes("LATCOPY.cpy", LATIN1_COPYBOOK)
+        self.prog = Program(self.write_bytes("LATPROG.cbl", LATIN1_PROGRAM), [])
+
+    def test_each_line_holds_the_bytes_of_its_file(self):
+        program_lines = LATIN1_PROGRAM.splitlines()
+        copybook_lines = LATIN1_COPYBOOK.splitlines()
+        for line in self.prog.lines:
+            source = copybook_lines if line.origin[0].endswith("LATCOPY.cpy") else program_lines
+            with self.subTest(line=line.no):
+                self.assertEqual(line.text.encode("utf-8", "surrogateescape"), source[line.origin[1] - 1].rstrip())
+
+    def test_the_bytes_outside_ascii_are_never_replaced(self):
+        text = "\n".join(line.text for line in self.prog.lines)
+        self.assertNotIn("\ufffd", text)
+        self.assertIn('"MU\udcd1OZ"', text)
+        self.assertIn('"M\udcc1LAGA"', text)
+
+    def test_the_literal_token_keeps_the_byte(self):
+        self.assertIn('"MU\udcd1OZ"', [t.text for t in self.prog.tokens])
+
+    def test_the_names_are_parsed_as_in_a_utf8_source(self):
+        self.assertEqual([d.name for d in self.prog.data_items], ["WS-NAME", "WS-CITY"])
+        self.assertEqual(names(self.prog.paragraphs), ["MAIN-PARA"])
+
+
 if __name__ == "__main__":
     unittest.main()

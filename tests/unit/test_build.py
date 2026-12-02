@@ -152,6 +152,37 @@ class GeneratedFilesTest(TempDirTestCase):
         self.assertIn('           MOVE "señal" TO CBLT-CASE-NAME(1:6)', lines)
         self.assertIn('           MOVE "EXPECT WS-NAME TO BE \'MUÑOZ\'" TO CBLT-MSG(1:29)', lines)
 
+    def test_a_program_that_is_not_utf8_keeps_its_bytes_in_both_copies(self):
+        """The in-program copy (build/<suite>.cbl) and the instrumented copy
+        (build/cov/) of a program saved in Latin-1 hold its bytes, with or
+        without UTF-8 in the locale."""
+        self.write_bytes("src/LATPROG.cbl", fixed(support.program_text("""
+            MAIN-PARA.
+                MOVE "MUÑOZ" TO WS-NAME
+                GOBACK.
+        """, data="01  WS-NAME                   PIC X(5).", program_id="LATPROG")).encode("latin-1"))
+        self.write("tests/LAT.cblt", fixed("""
+            TESTSUITE TSTLAT 'Latin-1 program'
+            PROGRAM LATPROG
+
+            TESTCASE 'the name'
+                PERFORM MAIN-PARA
+                EXPECT WS-NAME(4:2) TO BE 'OZ'
+        """))
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); from cobalto.build import generate; "
+                  "from cobalto.config import load_config; cfg = load_config('cblt.json', required=False); "
+                  "generate(cfg, cfg['profiles']['gnucobol'], coverage=True)")
+        for locale in ("C", "en_US.UTF-8"):
+            with self.subTest(locale=locale):
+                env = dict(os.environ, LC_ALL=locale, LANG=locale, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+                r = subprocess.run([sys.executable, "-c", script, support.SRC], cwd=self.tmp, env=env,
+                                   capture_output=True, text=True, errors="replace")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                for copy in ("build/TSTLAT.cbl", "build/cov/LATPROG.cbl"):
+                    data = self.read_bytes(copy)
+                    self.assertIn(b'           MOVE "MU\xd1OZ" TO WS-NAME\n', data, copy)
+                    self.assertNotIn(b"\xef\xbf\xbd", data, copy)
+
 
 def suite_text(cases, head="       TESTSUITE TSTEXT 'Calls through the interface'\n"):
     return head + "\n" + cases

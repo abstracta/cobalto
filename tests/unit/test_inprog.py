@@ -1,8 +1,8 @@
 """Unit tests for cobalto.inprog: what the in-program copy does with
 RETURN-CODE, the VERIFY counters it keeps, and embedded SQL with an SQL
-precompiler ("exec_sql": "precompiler") and without one ("mock"), and
-how it fits text outside ASCII in 72 columns, which a compiler counts in
-bytes.
+precompiler ("exec_sql": "precompiler") and without one ("mock"), how
+it fits text outside ASCII in 72 columns, which a compiler counts in
+bytes, and how it keeps the bytes of a program that is not UTF-8.
 
 The copies are generated from small synthetic programs and suites. No
 compiler is needed: the tests read the generated lines.
@@ -810,6 +810,85 @@ class CommentBoxesTest(TempDirTestCase):
     def test_the_instrumented_copy_of_an_external_suite(self):
         w, _ = inprog.generate_coverage(self.prog, [])
         self.assert_fits(w.lines)
+
+
+
+class SourceNotUtf8Test(TempDirTestCase):
+    """A program saved in Latin-1: its in-program copy and its instrumented
+    copy hold the bytes of the program, not the replacement character."""
+
+    # the code of this line ends at column 72: 72 bytes in Latin-1, 74 if the
+    # Á were read as the 3 bytes of U+FFFD, and the copy would cut it at "A".
+    CITY = "       01  WS-CITY".ljust(48) + 'PIC X(6) VALUE "MÁLAGA".'
+    PROGRAM = "\n".join([
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. LATPROG.",
+        "      * Programa guardado en Latin-1: año, señal.",
+        "       DATA DIVISION.",
+        "       WORKING-STORAGE SECTION.",
+        "       01  WS-NAME                   PIC X(5).",
+        "       01  WS-KIND                   PIC X(3).",
+        CITY + "LAT00080",
+        "       PROCEDURE DIVISION.",
+        "       MAIN-PARA.",
+        '           MOVE "MUÑOZ" TO WS-NAME',
+        "           EVALUATE WS-NAME(3:1)",
+        '               WHEN "Ñ"',
+        '                   MOVE "ENE" TO WS-KIND',
+        "               WHEN OTHER",
+        '                   MOVE "OTR" TO WS-KIND',
+        "           END-EVALUATE",
+        '           IF WS-KIND = "ENE" OR WS-NAME(1:1) = "Ç"',
+        "               CONTINUE",
+        "           END-IF",
+        "           GOBACK.",
+        ""]).encode("latin-1")
+
+    def setUp(self):
+        super().setUp()
+        self.prog = self.write_bytes("LATPROG.cbl", self.PROGRAM)
+        self.suite = parse_dsl(self.write("LAT.cblt", fixed("""
+            TESTSUITE TSTLAT 'Latin-1 program'
+            PROGRAM LATPROG
+
+            TESTCASE 'the kind'
+                PERFORM MAIN-PARA
+                EXPECT WS-KIND TO BE 'ENE'
+        """)))
+
+    def copies(self):
+        """The bytes of the in-program copy, without and with coverage, and
+        of the instrumented copy."""
+        out = {}
+        for with_coverage in (False, True):
+            w, _ = inprog.generate(self.suite, self.prog, [], with_coverage=with_coverage)
+            out[f"in-program, coverage {with_coverage}"] = w.text().encode("utf-8", "surrogateescape")
+        w, _ = inprog.generate_coverage(self.prog, [])
+        out["instrumented"] = w.text().encode("utf-8", "surrogateescape")
+        return out
+
+    def test_the_line_ends_at_column_72(self):
+        self.assertEqual(len(self.CITY.encode("latin-1")), 72)
+
+    def test_every_copy_holds_the_bytes_of_the_program(self):
+        for name, data in self.copies().items():
+            with self.subTest(copy=name):
+                self.assertIn(b'           MOVE "MU\xd1OZ" TO WS-NAME\n', data)
+                self.assertIn(b'               WHEN "\xd1"\n', data)
+                self.assertIn(b"      * Programa guardado en Latin-1: a\xf1o, se\xf1al.\n", data)
+                self.assertNotIn(b"\xef\xbf\xbd", data)
+
+    def test_a_line_that_ends_at_column_72_is_copied_whole(self):
+        for name, data in self.copies().items():
+            with self.subTest(copy=name):
+                self.assertIn(self.CITY.encode("latin-1") + b"\n", data)
+                self.assertNotIn(b"LAT00080", data)
+
+    def test_the_labels_of_the_branches_show_the_characters(self):
+        _, plan = inprog.generate(self.suite, self.prog, [], with_coverage=True)
+        labels = [b["label"] for b in plan.to_json("LATPROG.cbl")["branches"]]
+        self.assertIn('WHEN "Ñ"', labels)
+        self.assertIn('WS-NAME(1:1) = "Ç" true', labels)
 
 
 if __name__ == "__main__":

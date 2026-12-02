@@ -5,6 +5,7 @@ import re
 
 from . import coverage as covmod
 from . import inprog
+from .cobolgen import open_source
 from .cobparse import Line, classify, detect_format, fixed_code, has_exec_sql, tokenize
 from .config import EXEC_SQL_MODES, copy_dirs_of
 from .driver import driver_source
@@ -224,7 +225,7 @@ def instrument_sources(cfg, sources, gen):
             out.append(src)
             continue
         dst = os.path.join(cov_dir, os.path.basename(src))
-        with open(dst, "w", encoding="utf-8") as fh:
+        with open_source(dst, "w") as fh:
             fh.write(w.text())
         gen.linemaps[os.path.normpath(dst)] = w.origin
         gen.cov_map.setdefault(plan.name, plan.to_json(src))
@@ -265,7 +266,7 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
         for c in s.cases:
             gen.case_kinds[(s.id, c.name)] = (c.kind, c.reasons)
         out = os.path.join(build, f"{s.id}.cbl")
-        with open(out, "w", encoding="utf-8") as fh:
+        with open_source(out, "w") as fh:
             fh.write(w.text())
         gen.linemaps[os.path.normpath(out)] = w.origin
         gen.gen_files.append(out)
@@ -299,6 +300,6 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
     if coverage:
         gen.sources = instrument_sources(cfg, gen.sources, gen)
     gen.driver = os.path.join(build, "CBLTDRV.cbl")
-    with open(gen.driver, "w", encoding="utf-8") as fh:
+    with open_source(gen.driver, "w") as fh:
         fh.write(driver_source([s.id for s in gen.suites], prof["results_path"], prof["results_org"], coverage))
     return gen

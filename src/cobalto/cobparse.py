@@ -208,12 +208,21 @@ def detect_format(text_lines):
 def fixed_code(text):
     """The code area of a fixed-format line, columns 8 to 72. The compiler
     counts columns in bytes (GnuCOBOL 3.2 cuts a line at its 72nd byte),
-    so the area ends at the 72nd byte of the line in UTF-8, and a character
-    cut by that column is left out: the cut of cobolgen.cut, written here
-    so that the parser imports nothing. It starts at the 8th character:
-    token columns are positions in the text of the line, which the
-    in-program copy cuts at a token."""
-    return text.encode("utf-8")[:72].decode("utf-8", "ignore")[7:]
+    so the area ends at the 72nd byte of the line as it is written: a
+    character outside ASCII takes two or more in UTF-8, and a byte of a
+    source that is not UTF-8, kept as a surrogate (load_lines), takes one.
+    A character cut by that column is left out: the cut of cobolgen.cut,
+    written here so that the parser imports nothing. It starts at the 8th
+    character: token columns are positions in the text of the line, which
+    the in-program copy cuts at a token."""
+    if text.isascii():
+        return text[7:72]
+    used = 0
+    for i, ch in enumerate(text):
+        used += len(ch.encode("utf-8", "surrogateescape"))
+        if used > 72:
+            return text[7:i]
+    return text[7:]
 
 
 def classify(raw, fmt):
@@ -363,8 +372,14 @@ def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None, sql_stub=Fa
     the declarations: EXEC SQL INCLUDE SQLCA becomes SQLCA_LINES, EXEC SQL
     INCLUDE member is expanded like a COPY, and in the DATA DIVISION the
     DECLARE and BEGIN/END DECLARE SECTION blocks are left out. The
-    statements of the PROCEDURE DIVISION are left to the rewriter."""
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    statements of the PROCEDURE DIVISION are left to the rewriter.
+
+    The lines keep every byte of the file: a byte that is not part of a
+    valid UTF-8 character is kept as a lone surrogate, as cobolgen.open_source
+    does (written here so that the parser imports nothing), so the
+    in-program and instrumented copies hold the bytes of the program, and
+    of its copybooks, whatever their code page."""
+    with open(path, encoding="utf-8", errors="surrogateescape") as fh:
         raw = fh.read().splitlines()
     if _reps:
         raw = apply_replacing(raw, _reps)
