@@ -42,6 +42,7 @@ from .cobparse import Program, ParseError, VERBS
 from .dsl import RC_SAVE, DslError, gen_expect, lib_call, suite_uses_return_code
 from .messages import CobaltoError, warn
 
+RC_STOP = "CBLT-RC-STOP"      # RETURN-CODE at the first stop of the case
 FILE_OPS = ("READ", "WRITE", "REWRITE", "DELETE", "START", "OPEN", "CLOSE")
 CLOCK_KINDS = ("DATE", "DATE YYYYMMDD", "DAY", "DAY YYYYDDD", "DAY-OF-WEEK", "TIME")
 
@@ -575,6 +576,12 @@ class Generator:
         w.b(f"ADD 1 TO CBLT-HIT({c})", o, indent)
         if tgt.kind == "STOP":
             # STOP RUN / GOBACK / EXIT PROGRAM of the original: ends the case, not the process
+            if self.keep_rc:
+                # the return code the job step would see is the one at the first stop:
+                # RUN gives it back even if the copy goes on running the caller
+                w.b("IF CBLT-NOT-STOPPED", o, indent)
+                w.b(f"MOVE RETURN-CODE TO {RC_STOP}", o, indent + 4)
+                w.b("END-IF", o, indent)
             w.b("SET CBLT-STOPPED TO TRUE", o, indent)
             return
         if not tgt.mocks:
@@ -743,6 +750,10 @@ class Generator:
                      "HIGH-VALUE", "HIGH-VALUES", "QUOTE", "QUOTES", "NULL")):
                 back.append((arg, prm))
         w.b(f"PERFORM {self.entry}", origin)
+        if self.keep_rc:
+            w.b("IF CBLT-STOPPED", origin)
+            w.b(f"MOVE {RC_STOP} TO RETURN-CODE", origin, 4)
+            w.b("END-IF", origin)
         for arg, prm in back:
             w.b(f"MOVE {prm} TO {arg}", origin)
 
@@ -791,7 +802,7 @@ class Generator:
         w.b("MOVE ZERO TO CBLT-READ-COUNT CBLT-WRITE-COUNT CBLT-CALL-COUNT")
         w.b("SET CBLT-NOT-AT-END TO TRUE")
         if self.keep_rc:
-            w.b("MOVE ZERO TO RETURN-CODE")
+            w.b(f"MOVE ZERO TO RETURN-CODE {RC_STOP}")
         w.b("SET CBLT-NOT-STOPPED TO TRUE.")
         w.a("CBLT-BEFORE.")
         self.emit_stmts(s.before)
@@ -849,6 +860,7 @@ class Generator:
         w.a("01  CBLT-CASE-STAT            PIC X.")
         if self.keep_rc:
             w.a(f"01  {RC_SAVE}              PIC S9(9).")
+            w.a(f"01  {RC_STOP}              PIC S9(9).")
         w.a("01  CBLT-MOCK-CTL.")
         w.b("05  CBLT-I                PIC 9(3).")
         w.b("05  CBLT-CASE-NR          PIC 9(3).")

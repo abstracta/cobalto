@@ -653,7 +653,66 @@ def rc_leak(p):
 """)
 
 
-@scenario("RC-IN","RETURN-CODE after RUN, and set in a MOCK CALL, survives the asserts and coverage",
+ABNDBTCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ABNDBTCH.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-I                      PIC 9 VALUE 0.
+       01  WS-BAD                    PIC 9 VALUE 2.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           PERFORM 1000-RECORD 3 TIMES
+           MOVE 0 TO RETURN-CODE
+           STOP RUN.
+       1000-RECORD.
+           ADD 1 TO WS-I
+           IF WS-I = WS-BAD
+               PERFORM 9999-ABEND
+           END-IF
+           CALL "LOGREC".
+       9999-ABEND.
+           IF WS-I > 0
+               MOVE 16 TO RETURN-CODE
+               STOP RUN.
+           MOVE 99 TO RETURN-CODE.
+"""
+SUITE_ABNDBTCH = """\
+       TESTSUITE TSTABNRC 'Return code of a step that stops in a paragraph'
+       PROGRAM ABNDBTCH
+
+       BEFORE-EACH
+           MOVE ZERO TO WS-I
+           MOVE 2 TO WS-BAD
+       END-BEFORE
+
+       TESTCASE 'the second record abends with 16'
+           MOCK CALL 'LOGREC'
+           END-MOCK
+           RUN
+           VERIFY CALL 'LOGREC' HAPPENED AT LEAST 1 TIMES
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+
+       TESTCASE 'with no bad record the step ends with 0'
+           MOCK CALL 'LOGREC'
+           END-MOCK
+           MOVE 9 TO WS-BAD
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+"""
+
+
+@scenario("RC-STOP", "after RUN, RETURN-CODE is the one at the first stop, even if the copy goes on running the caller",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  the second record abends with 16", "PASS  with no bad record the step ends with 0",
+                  "Cases: 2  Asserts: 3  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def rc_stop(p):
+    p.write("src/ABNDBTCH.cbl", ABNDBTCH)
+    p.write("tests/ABNDBTCH.cblt", SUITE_ABNDBTCH)
+    check_rc_run(p)
+
+
+@scenario("RC-IN", "RETURN-CODE after RUN, and set in a MOCK CALL, survives the asserts and coverage",
           args=("test", "--coverage"), rc=0,
           expect=("PASS  the posting fails: the step ends with 16", "PASS  the posting works: the step ends with 0",
                   "Cases: 3  Asserts: 6  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)",

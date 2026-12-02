@@ -94,7 +94,8 @@ class InProgramReturnCodeTest(TempDirTestCase):
         lines = self.generate(RC_PROGRAM, "RUN USING 500", "EXPECT RETURN-CODE TO BE NUMERIC 12")
         reset = lines.index("CBLT-RESET.")
         end = lines.index("CBLT-BEFORE.")
-        self.assertIn("MOVE ZERO TO RETURN-CODE", lines[reset:end])
+        # and forgets the return code of the stop of the case before
+        self.assertIn(f"MOVE ZERO TO RETURN-CODE {inprog.RC_STOP}", lines[reset:end])
 
     def test_the_suite_returns_zero_to_the_driver(self):
         lines = self.generate(RC_PROGRAM, "RUN USING 500", "EXPECT RETURN-CODE TO BE NUMERIC 12")
@@ -105,6 +106,26 @@ class InProgramReturnCodeTest(TempDirTestCase):
     def test_with_coverage_the_collector_keeps_it_too(self):
         lines = self.generate(RC_PROGRAM, "RUN USING 500", "EXPECT RETURN-CODE TO BE NUMERIC 12", coverage=True)
         self.assert_kept_around(lines, 'CALL "CBLTCOV"', coverage.RC_ITEM, step=2)
+
+    def test_the_first_stop_of_the_case_keeps_the_return_code(self):
+        lines = self.generate(RC_PROGRAM, "RUN USING 500", "EXPECT RETURN-CODE TO BE NUMERIC 12")
+        self.assertIn(f"01  {inprog.RC_STOP}              PIC S9(9).", lines)
+        stops = [i for i, ln in enumerate(lines) if ln.startswith("SET CBLT-STOPPED TO TRUE")]
+        self.assertEqual(len(stops), 2)
+        for i in stops:
+            self.assertEqual(lines[i - 3:i], ["IF CBLT-NOT-STOPPED", f"MOVE RETURN-CODE TO {inprog.RC_STOP}", "END-IF"])
+
+    def test_run_gives_back_the_return_code_of_the_first_stop(self):
+        lines = self.generate(RC_PROGRAM, "RUN USING 500", "EXPECT RETURN-CODE TO BE NUMERIC 12")
+        run = lines.index("PERFORM MAIN-PARA")
+        self.assertEqual(lines[run + 1:run + 4], ["IF CBLT-STOPPED", f"MOVE {inprog.RC_STOP} TO RETURN-CODE", "END-IF"])
+
+    def test_without_return_code_a_stop_only_ends_the_case(self):
+        lines = self.generate(PLAIN_PROGRAM, "RUN", "EXPECT WS-A TO BE NUMERIC 1")
+        self.assertNotIn(inprog.RC_STOP, "\n".join(lines))
+        stops = [i for i, ln in enumerate(lines) if ln.startswith("SET CBLT-STOPPED TO TRUE")]
+        self.assertEqual(len(stops), 1)
+        self.assertNotEqual(lines[stops[0] - 1], "END-IF")
 
     def test_checking_it_after_run_is_an_interface_case(self):
         self.generate(RC_PROGRAM, "RUN USING 500", "EXPECT RETURN-CODE TO BE NUMERIC 12")
