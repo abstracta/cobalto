@@ -2,6 +2,7 @@
 import os
 
 from .messages import MESSAGES, SCHEMA, VERSION
+from .model import SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
 
 def read_records(path, fmt):
     """The records as they arrived, with their space padding."""
@@ -108,7 +109,7 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
     meta = {s.id: (s.file, s.description) for s in gen.suites}
     tot = {"cases": 0, "asserts": 0, "failed_asserts": 0, "failed_cases": 0, "skipped": 0, "errors": 0,
            "interface": 0, "internal": 0}
-    out, unlogged_warnings = [], []
+    out, unlogged_warnings, sql_warnings = [], [], []
     for s in parsed:
         file, desc = meta.get(s["name"], ("", ""))
         original = gen.inprog.get(s["name"])
@@ -119,6 +120,13 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
             asserts = [{"nr": x["nr"], "status": "failed" if x["status"] == "F" else "passed", "kind": x["kind"],
                         "expected": x["exp"], "actual": x["act"], "message": x["msg"]} for x in c["asserts"]]
             failed = sum(1 for x in asserts if x["status"] == "failed")
+            no_mock = next((x for x in asserts if x["status"] == "failed"
+                            and x["expected"].strip() == SQL_NO_MOCK_EXPECTED), None)
+            if no_mock is not None:
+                sql_warnings.append({"code": "CBLT-W310", "message": MESSAGES["W310"].format(
+                    suite=s["name"], case=c["name"], sql=no_mock["actual"].strip(),
+                    where=no_mock["message"].strip()[len(SQL_NO_MOCK_MESSAGE):]
+                    if no_mock["message"].startswith(SQL_NO_MOCK_MESSAGE) else "?")})
             cases.append({"name": c["name"],
                           "status": "skipped" if c["ignored"] else "failed" if failed else "passed",
                           "kind": kind, "reasons": reasons, "implicit": implicit, "asserts": asserts,
@@ -160,7 +168,7 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
         warnings.append({"code": "CBLT-W301", "message": MESSAGES["W301"].format(n=missing)})
     if cut:
         warnings.append({"code": "CBLT-W307", "message": MESSAGES["W307"].format(n=len(cut), col=max(cut))})
-    warnings += unlogged_warnings
+    warnings += unlogged_warnings + sql_warnings
     return {"schema": SCHEMA, "cobalto": VERSION, "profile": profile, "binary_exit": rc,
             "ok": not (tot["failed_asserts"] or tot["errors"] or rc),
             "totals": tot, "suites": out, "missing_suites": missing,

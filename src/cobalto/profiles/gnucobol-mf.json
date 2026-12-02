@@ -1,5 +1,6 @@
 {
   "description": "GnuCOBOL with -std=mf: Micro Focus dialect (binary-size 1--8, binary-truncate no). Verified.",
+  "exec_sql": "mock",
   "results_org": "LINE SEQUENTIAL",
   "results_format": "lines",
   "results_path": "build/cblt-results.txt",

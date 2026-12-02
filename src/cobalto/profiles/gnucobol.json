@@ -1,5 +1,6 @@
 {
   "description": "Local GnuCOBOL (Linux/macOS). Verified.",
+  "exec_sql": "mock",
   "results_org": "LINE SEQUENTIAL",
   "results_format": "lines",
   "results_path": "build/cblt-results.txt",

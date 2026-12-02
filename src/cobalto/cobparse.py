@@ -74,6 +74,49 @@ DATA_SECTIONS = ("FILE", "WORKING-STORAGE", "LOCAL-STORAGE", "LINKAGE", "REPORT"
 WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_$#@-]*")
 NUM_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)$")
 
+# The SQLCA that stands in for the precompiler's when a profile has none
+# ("exec_sql": "mock"). Written for Cobalto from the documented field names
+# and layout (136 bytes), in standard COBOL 85: COMP where the vendors use
+# COMP-4 or COMP-5. Column 1 of each line is Area A.
+SQLCA_LINES = (
+    "01  SQLCA.",
+    '    05  SQLCAID               PIC X(8) VALUE "SQLCA".',
+    "    05  SQLCABC               PIC S9(9) COMP VALUE 136.",
+    "    05  SQLCODE               PIC S9(9) COMP VALUE 0.",
+    "    05  SQLERRM.",
+    "        49  SQLERRML          PIC S9(4) COMP VALUE 0.",
+    "        49  SQLERRMC          PIC X(70) VALUE SPACES.",
+    "    05  SQLERRP               PIC X(8) VALUE SPACES.",
+    "    05  SQLERRD               PIC S9(9) COMP OCCURS 6 TIMES.",
+    "    05  SQLWARN.",
+) + tuple(f"        10  SQLWARN{c}          PIC X VALUE SPACE." for c in "01234567") + (
+    "    05  SQLEXT.",
+    "        10  SQLWARN8          PIC X VALUE SPACE.",
+    "        10  SQLWARN9          PIC X VALUE SPACE.",
+    "        10  SQLWARNA          PIC X VALUE SPACE.",
+    '        10  SQLSTATE          PIC X(5) VALUE "00000".',
+)
+
+_NAME_END = r"(?![A-Za-z0-9-])"
+_EXEC_SQL_BLOCK = re.compile(r"^\s*EXEC\s+SQL" + _NAME_END + r"(.*?)(?<![A-Za-z0-9-])END-EXEC" + _NAME_END
+                             + r"\s*(\.?)(.*)$", re.I | re.S)
+
+
+def sql_verb(text):
+    """The first word of an embedded SQL statement, in uppercase; for the
+    declarations a precompiler resolves (they do not execute), DECLARE,
+    BEGIN DECLARE, END DECLARE, INCLUDE or WHENEVER."""
+    words = text.upper().split()
+    if not words:
+        return ""
+    if words[0] in ("BEGIN", "END") and words[1:2] == ["DECLARE"]:
+        return words[0] + " DECLARE"
+    return words[0]
+
+
+def sql_is_declaration(text):
+    return sql_verb(text) in ("DECLARE", "BEGIN DECLARE", "END DECLARE", "INCLUDE", "WHENEVER")
+
 
 class ParseError(Exception):
     pass
@@ -264,8 +307,52 @@ def apply_replacing(lines, reps):
     return out
 
 
-def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None):
-    """Read a source file, expand COPY and return (format, [Line])."""
+def exec_sql_block(raw, i, fmt):
+    """If the code of line i starts an EXEC SQL ... END-EXEC block, returns
+    (index of its last line, the words between EXEC SQL and END-EXEC, the
+    text that follows END-EXEC and its period on that line); otherwise
+    None."""
+    kind, code, _ = classify(raw[i], fmt)
+    if kind != "code" or not re.match(r"^\s*EXEC" + _NAME_END, code, re.I):
+        return None
+    parts, j = [code], i
+    while not re.search(r"(?<![A-Za-z0-9-])END-EXEC" + _NAME_END, parts[-1], re.I):
+        j += 1
+        if j >= len(raw):
+            return None
+        k2, c2, _ = classify(raw[j], fmt)
+        if k2 in ("code", "cont"):
+            parts.append(c2)
+    m = _EXEC_SQL_BLOCK.match(" ".join(parts))
+    if not m:
+        return None
+    return j, m.group(1).split(), m.group(3).strip()
+
+
+def has_exec_sql(path):
+    """Whether the code of a source file (not its comments, not its
+    copybooks) contains EXEC SQL: without a precompiler it cannot be
+    compiled."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        raw = fh.read().splitlines()
+    fmt = detect_format(raw)
+    code = []
+    for r in raw:
+        kind, c, _ = classify(r, fmt)
+        if kind in ("code", "cont"):
+            code.append(c.split("*>")[0] if "*>" in c and not in_literal(c[:c.index("*>")]) else c)
+    text = re.sub(r"""'(?:[^']|'')*'|"(?:[^"]|"")*\"""", " ", " ".join(code))
+    return re.search(r"(?<![A-Za-z0-9-])EXEC\s+SQL" + _NAME_END, text, re.I) is not None
+
+
+def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None, sql_stub=False, _in_proc=False):
+    """Read a source file, expand COPY and return (format, [Line]).
+
+    sql_stub: there is no precompiler, so this does what one would do with
+    the declarations: EXEC SQL INCLUDE SQLCA becomes SQLCA_LINES, EXEC SQL
+    INCLUDE member is expanded like a COPY, and in the DATA DIVISION the
+    DECLARE and BEGIN/END DECLARE SECTION blocks are left out. The
+    statements of the PROCEDURE DIVISION are left to the rewriter."""
     with open(path, encoding="utf-8", errors="replace") as fh:
         raw = fh.read().splitlines()
     if _reps:
@@ -278,6 +365,33 @@ def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None):
     while i < len(raw):
         text = raw[i].expandtabs(8).rstrip("\n").rstrip()
         kind, code, col = classify(text, fmt)
+        if kind == "code" and re.search(r"(?<![A-Za-z0-9-])PROCEDURE\s+DIVISION" + _NAME_END, code, re.I):
+            _in_proc = True
+        if kind == "code" and sql_stub:
+            block = exec_sql_block(raw, i, fmt)
+            verb = sql_verb(" ".join(block[1])) if block else ""
+            if verb == "INCLUDE" or (verb in ("DECLARE", "BEGIN DECLARE", "END DECLARE") and not _in_proc):
+                j, words, rest = block
+                if rest:
+                    raise ParseError(f"text after END-EXEC of EXEC SQL {verb} at {path}:{j + 1}: "
+                                     f"without a precompiler the block has to end its line")
+                if verb == "INCLUDE":
+                    name = words[1].strip("'\"") if len(words) > 1 else ""
+                    if name.upper() == "SQLCA":
+                        for s in SQLCA_LINES:
+                            k3, c3, col3 = classify(" " * 7 + s, fmt)
+                            out.append(Line(" " * 7 + s, 0, (path, i + 1), k3, c3, col3))
+                    else:
+                        cp = find_copybook(name, dirs)
+                        if not cp:
+                            raise ParseError(f"member '{name}' of EXEC SQL INCLUDE not found "
+                                             f"(searched in {', '.join(dirs)}); referenced in {path}:{i + 1}")
+                        if _depth > 20:
+                            raise ParseError(f"EXEC SQL INCLUDE nested too deeply at {path}:{i + 1}")
+                        _, sub = load_lines(cp, copy_dirs, fmt, _depth + 1, None, sql_stub, _in_proc)
+                        out.extend(sub)
+                i = j + 1
+                continue
         if kind == "code":
             sp = split_copy_stmt(code)
             if sp:
@@ -300,7 +414,7 @@ def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None):
                                      f"(searched in {', '.join(dirs)}); referenced in {path}:{i + 1}")
                 if _depth > 20:
                     raise ParseError(f"COPY nested too deeply at {path}:{i + 1}")
-                _, sub = load_lines(cp, copy_dirs, fmt, _depth + 1, reps)
+                _, sub = load_lines(cp, copy_dirs, fmt, _depth + 1, reps, sql_stub, _in_proc)
                 out.extend(sub)
                 i = j + 1
                 continue
@@ -451,9 +565,12 @@ def tokenize(lines, fmt):
 
 # ---------------------------------------------------------------- program
 class Program:
-    def __init__(self, path, copy_dirs=None):
+    def __init__(self, path, copy_dirs=None, sql_stub=False):
+        """sql_stub: read the program as a precompiler would leave its
+        declarations, for a profile with "exec_sql": "mock" (see load_lines)."""
         self.path = path
-        self.fmt, self.lines = load_lines(path, copy_dirs)
+        self.sql_stub = sql_stub
+        self.fmt, self.lines = load_lines(path, copy_dirs, sql_stub=sql_stub)
         self.tokens = tokenize(self.lines, self.fmt)
         self.line_by_no = {ln.no: ln for ln in self.lines}
         self.first_tok_of_line = {}
