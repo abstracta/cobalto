@@ -5,9 +5,10 @@ import re
 
 from . import coverage as covmod
 from . import inprog
+from .cobparse import detect_format
 from .config import copy_dirs_of
 from .driver import driver_source
-from .dsl import DslError, gen_suite, mentions_return_code, parse_dsl
+from .dsl import QUOTED, DslError, gen_suite, mentions_return_code, parse_dsl
 from .messages import CobaltoError, warn
 from .model import Generated, SuiteRef
 
@@ -21,17 +22,37 @@ def expand(patterns):
     return out
 
 
+# A GOBACK or EXIT PROGRAM that gives back a return code of its own sets
+# RETURN-CODE without naming it. The forms of STOP RUN are left out: in an
+# external suite a STOP RUN ends the test binary anyway, and STOP RUN WITH
+# ERROR STATUS compiles in dialects that have no RETURN-CODE.
+RETURNING_EXIT = re.compile(r"(?<![A-Za-z0-9-])(?:GOBACK|EXIT\s+PROGRAM)\s+(?:RETURNING|GIVING)(?![A-Za-z0-9-])",
+                            re.I)
+
+
 def sources_use_return_code(files):
-    """Whether a program under test names RETURN-CODE outside its comments.
-    An external suite cannot tell which of them its CALLs reach, so if one
+    """Whether a program under test uses RETURN-CODE: it names it outside
+    its comments and literals, or it has a GOBACK or EXIT PROGRAM with
+    RETURNING or GIVING, which may be split across lines. An external
+    suite cannot tell which of the programs its CALLs reach, so if one
     does, every external suite keeps RETURN-CODE (dsl.gen_suite)."""
     for f in files:
         with open(f, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            lines = fh.read().splitlines()
+        fixed = detect_format(lines) == "fixed"
+        code = []
+        for line in lines:
+            if fixed:
+                line = line.expandtabs(8)
                 if len(line) > 6 and line[6] in "*/":
                     continue                    # fixed-format comment line
-                if mentions_return_code(line.split("*>", 1)[0]):
-                    return True
+                line = line[7:72]               # without the sequence and identification areas
+            line = line.split("*>", 1)[0]
+            if mentions_return_code(line):
+                return True
+            code.append(QUOTED.sub("", line))
+        if RETURNING_EXIT.search(" ".join(code)):
+            return True
     return False
 
 

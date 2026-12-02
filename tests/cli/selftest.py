@@ -653,6 +653,41 @@ def rc_leak(p):
 """)
 
 
+ACCTRET = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ACCTRET.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-AMOUNT                 PIC S9(7)V99.
+       PROCEDURE DIVISION USING LK-AMOUNT.
+       MAIN-PARA.
+           IF LK-AMOUNT < 0
+               GOBACK
+                   RETURNING 12
+           END-IF
+           GOBACK.
+"""
+
+
+@scenario("RC-GOBACK", "a program that ends with GOBACK RETURNING and a suite that never names RETURN-CODE: no leak",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)",))
+def rc_goback(p):
+    p.write("src/ACCTRET.cbl", ACCTRET)
+    p.write("tests/ACCTRET.cblt", """\
+       TESTSUITE TSTACCRT 'Posting without looking at the return code'
+
+       WORKING-STORAGE SECTION.
+       01  WS-AMOUNT                 PIC S9(7)V99.
+
+       TESTCASE 'a negative amount is rejected'
+           MOVE -5 TO WS-AMOUNT
+           EXPECT WS-AMOUNT TO BE LESS THAN 0
+           CALL "ACCTRET" USING WS-AMOUNT
+""")
+    check_rc_run(p)
+
+
 ABNDBTCH = """\
        IDENTIFICATION DIVISION.
        PROGRAM-ID. ABNDBTCH.
