@@ -33,6 +33,7 @@ MESSAGES = {
     "W309": "{program} contains EXEC SQL and the profile has no precompiler (\"exec_sql\": \"mock\"): it is left out of the build; in-program suites test it with MOCK SQL, and an external suite that calls it by a literal name is left out of the run (CBLT-W311)",
     "W310": "{suite}, test case '{case}': the SQL statement at {where} was reached with no MOCK SQL ({sql}); the case failed and stopped there",
     "W311": "{suite} is left out of the run and counts as an error: {where} has {call}, and {program} is not in the build (CBLT-W309)",
+    "W312": "{suite}: {file} is in the {phrase} phrase of the {verb} at {where}: the {verb} opens the real file itself, so MOCK FILE and VERIFY on {file} do not apply to it",
     "E400": "program under test '{name}' not found for {file} (searched by PROGRAM-ID and file name in {patterns})",
     "E401": "MOCK/VERIFY PARAGRAPH: paragraph '{name}' does not exist in {program} (or it is a SECTION)",
     "E402": "MOCK/VERIFY CALL: there is no CALL to '{name}' in {program}",

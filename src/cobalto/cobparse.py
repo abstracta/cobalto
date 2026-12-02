@@ -1039,6 +1039,23 @@ class Program:
                 out.append((st, None, v, self._open_details(st)))
         return out
 
+    def sort_files(self):
+        """Files named in the USING or GIVING phrase of a SORT or MERGE:
+        [(stmt, phrase, file)]. Those statements open and read or write
+        the files themselves, with no READ or WRITE of the program."""
+        out = []
+        for st in self.statements:
+            if st.verb not in ("SORT", "MERGE"):
+                continue
+            phrase = None
+            for j in range(st.start + 1, st.end):
+                u = self.up(j)
+                if u in ("USING", "GIVING"):
+                    phrase = u
+                elif phrase and u in self.files:
+                    out.append((st, phrase, u))
+        return out
+
     def _read_details(self, st):
         d = {"into": None}
         j = st.start + 2
