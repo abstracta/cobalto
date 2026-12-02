@@ -712,6 +712,87 @@ def rc_stop(p):
     check_rc_run(p)
 
 
+RETBTCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. RETBTCH.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-MODE                   PIC 9 VALUE 0.
+       01  WS-RC                     PIC S9(4) VALUE 0.
+       01  WS-CODES.
+           05  WS-CODE               PIC 99 OCCURS 3.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           MOVE 4 TO WS-CODE(1)
+           MOVE 8 TO WS-CODE(2)
+           MOVE 12 TO WS-CODE(3)
+           EVALUATE WS-MODE
+               WHEN 1
+                   PERFORM 9000-FAIL
+               WHEN 2
+                   STOP RUN WITH ERROR STATUS
+               WHEN 3
+                   STOP RUN RETURNING WS-CODE OF WS-CODES (3)
+               WHEN 4
+                   GOBACK GIVING 6
+               WHEN 5
+                   MOVE 4 TO RETURN-CODE
+                   STOP RUN WITH NORMAL STATUS
+           END-EVALUATE
+           MOVE 3 TO RETURN-CODE
+           STOP RUN.
+       9000-FAIL.
+           MOVE 20 TO WS-RC
+           STOP RUN RETURNING WS-RC.
+"""
+SUITE_RETBTCH = """\
+       TESTSUITE TSTRETRC 'Return code given by the stop itself'
+       PROGRAM RETBTCH
+
+       TESTCASE 'RETURNING in a performed paragraph'
+           MOVE 1 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 20
+
+       TESTCASE 'WITH ERROR STATUS and no value'
+           MOVE 2 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 1
+
+       TESTCASE 'RETURNING a subscripted item'
+           MOVE 3 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 12
+
+       TESTCASE 'GOBACK GIVING'
+           MOVE 4 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 6
+
+       TESTCASE 'WITH NORMAL STATUS over a return code of 4'
+           MOVE 5 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'a plain STOP RUN'
+           MOVE 0 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 3
+"""
+
+
+@scenario("RC-RET", "after RUN, RETURN-CODE is the value given by STOP RUN RETURNING, GOBACK GIVING or WITH STATUS",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  RETURNING in a performed paragraph", "PASS  WITH ERROR STATUS and no value",
+                  "PASS  RETURNING a subscripted item", "PASS  GOBACK GIVING",
+                  "PASS  WITH NORMAL STATUS over a return code of 4", "PASS  a plain STOP RUN",
+                  "Cases: 6  Asserts: 6  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def rc_ret(p):
+    p.write("src/RETBTCH.cbl", RETBTCH)
+    p.write("tests/RETBTCH.cblt", SUITE_RETBTCH)
+    check_rc_run(p)
+
+
 @scenario("RC-IN", "RETURN-CODE after RUN, and set in a MOCK CALL, survives the asserts and coverage",
           args=("test", "--coverage"), rc=0,
           expect=("PASS  the posting fails: the step ends with 16", "PASS  the posting works: the step ends with 0",

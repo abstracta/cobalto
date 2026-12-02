@@ -37,6 +37,39 @@ PLAIN_PROGRAM = program_text("""
 """, program_id="PLAIN")
 
 
+STATUS_PROGRAM = program_text("""
+    MAIN-PARA.
+        EVALUATE LK-AMOUNT
+            WHEN 1
+                STOP RUN RETURNING WS-A
+            WHEN 2
+                STOP RUN GIVING 4
+            WHEN 3
+                STOP RUN WITH ERROR STATUS
+            WHEN 4
+                STOP RUN NORMAL
+            WHEN 5
+                STOP RUN ERROR STATUS 7
+            WHEN 6
+                GOBACK RETURNING WS-T OF WS-G (2)
+            WHEN 7
+                EXIT PROGRAM GIVING 5
+            WHEN 8
+                GOBACK
+        END-EVALUATE
+        STOP RUN.
+""", data="""
+    01  WS-A                      PIC 9(3).
+    01  WS-G.
+        05  WS-T                  PIC 99 OCCURS 3.
+    LINKAGE SECTION.
+    01  LK-AMOUNT                 PIC 9(3).
+""", program_id="STATPROG", using="LK-AMOUNT")
+
+# what each stop of STATUS_PROGRAM gives back, in order
+STATUSES = [["WS-A"], ["4"], ["1"], ["0"], ["7"], ["WS-T", "OF", "WS-G", "(", "2", ")"], ["5"], None, None]
+
+
 def suite_text(program, run, check):
     return f"""
         TESTSUITE TSTRC 'Return code (in-program)'
@@ -126,6 +159,25 @@ class InProgramReturnCodeTest(TempDirTestCase):
         stops = [i for i, ln in enumerate(lines) if ln.startswith("SET CBLT-STOPPED TO TRUE")]
         self.assertEqual(len(stops), 1)
         self.assertNotEqual(lines[stops[0] - 1], "END-IF")
+
+    def test_the_return_code_each_stop_gives_back(self):
+        prog, _ = self.parse(STATUS_PROGRAM)
+        stops = [st for st in prog.statements if inprog.is_stop(prog, st)]
+        self.assertEqual([inprog.stop_status(prog, st) for st in stops], STATUSES)
+
+    def test_a_stop_that_gives_back_a_value_sets_it_before_keeping_it(self):
+        lines = self.generate(STATUS_PROGRAM, "RUN USING 1", "EXPECT RETURN-CODE TO BE NUMERIC 0")
+        keeps = [i for i, ln in enumerate(lines) if ln == f"MOVE RETURN-CODE TO {inprog.RC_STOP}"]
+        # only at the first stop of the case: inside IF CBLT-NOT-STOPPED, right before it is kept
+        sets = [lines[i - 2:i] if lines[i - 1] != "IF CBLT-NOT-STOPPED" else lines[i - 1:i] for i in keeps]
+        expected = [["IF CBLT-NOT-STOPPED", f"MOVE {' '.join(v)} TO RETURN-CODE"] if v else ["IF CBLT-NOT-STOPPED"]
+                    for v in STATUSES]
+        expected[5][1] = "MOVE WS-T OF WS-G (2) TO RETURN-CODE"
+        self.assertEqual(sets, expected)
+
+    def test_without_return_code_the_value_of_a_stop_is_not_set(self):
+        lines = self.generate(STATUS_PROGRAM, "RUN USING 1", "EXPECT WS-A TO BE NUMERIC 0")
+        self.assertFalse([ln for ln in lines if "RETURN-CODE" in ln])
 
     def test_checking_it_after_run_is_an_interface_case(self):
         self.generate(RC_PROGRAM, "RUN USING 500", "EXPECT RETURN-CODE TO BE NUMERIC 12")

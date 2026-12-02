@@ -37,7 +37,7 @@ import os
 import re
 
 from . import coverage as covmod
-from .cobolgen import CobolWriter
+from .cobolgen import AREA_B, CobolWriter
 from .cobparse import Program, ParseError, VERBS
 from .dsl import RC_SAVE, DslError, gen_expect, lib_call, suite_uses_return_code
 from .messages import CobaltoError, warn
@@ -101,6 +101,34 @@ def is_stop(p, st):
     if st.verb == "STOP":
         return p.up(st.start + 1) == "RUN"
     return st.verb == "EXIT" and p.up(st.start + 1) == "PROGRAM"
+
+
+def stop_status(p, st):
+    """Token texts of the return code a stop gives back, or None.
+
+    RETURNING x and GIVING x, after STOP RUN, GOBACK or EXIT PROGRAM,
+    give back x. [WITH] ERROR [STATUS] [x] and [WITH] NORMAL [STATUS] [x],
+    after STOP RUN, give back x, or 1 and 0 when there is no x (what
+    GnuCOBOL 3.2 does). Any other phrase gives back nothing."""
+    j = st.start + (1 if st.verb == "GOBACK" else 2)
+    end = st.end
+    while end > j and p.up(end - 1) == ".":
+        end -= 1
+    if j >= end:
+        return None
+    if p.up(j) in ("RETURNING", "GIVING"):
+        return [p.tokens[k].text for k in range(j + 1, end)] or None
+    if st.verb != "STOP":
+        return None
+    if p.up(j) == "WITH":
+        j += 1
+    kind = p.up(j) if j < end else None
+    if kind not in ("ERROR", "NORMAL"):
+        return None
+    j += 1
+    if j < end and p.up(j) == "STATUS":
+        j += 1
+    return [p.tokens[k].text for k in range(j, end)] or ["1" if kind == "ERROR" else "0"]
 
 
 def entry_name(p):
@@ -578,8 +606,12 @@ class Generator:
             # STOP RUN / GOBACK / EXIT PROGRAM of the original: ends the case, not the process
             if self.keep_rc:
                 # the return code the job step would see is the one at the first stop:
-                # RUN gives it back even if the copy goes on running the caller
+                # RUN gives it back even if the copy goes on running the caller.
+                # STOP RUN RETURNING x and the like set it before the stop.
                 w.b("IF CBLT-NOT-STOPPED", o, indent)
+                status = stop_status(p, st)
+                if status:
+                    self.emit_pieces(AREA_B + " " * (indent + 4), ["MOVE"] + status + ["TO", "RETURN-CODE"], o)
                 w.b(f"MOVE RETURN-CODE TO {RC_STOP}", o, indent + 4)
                 w.b("END-IF", o, indent)
             w.b("SET CBLT-STOPPED TO TRUE", o, indent)
