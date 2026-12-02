@@ -228,7 +228,7 @@ Cobalto classifies each test case and reports the kind in the console, in JUnit 
 
 - Sections cannot be mock targets, only paragraphs.
 - There are no transitive mocks: a `CALL` inside program B cannot be mocked while testing A. B gets its own suite.
-- A mocked indexed `READ` behaves like a sequential one. `SORT` input and output procedures (`RETURN`, `RELEASE`) are not mockable.
+- A mocked indexed `READ` behaves like a sequential one. `SORT` input and output procedures (`RETURN`, `RELEASE`) are not mockable. A `SORT` or `MERGE` with `USING` or `GIVING` opens the real files itself, so a `MOCK FILE` on them does not apply; the copy warns (`CBLT-W312`) instead of letting a test case pass on whatever is on disk.
 - With a precompiler, `MOCK SQL` leaves the original `EXEC SQL` in the copy, so the copy still goes through the site's precompiler. Without one, the original program is left out of the build (`CBLT-W309`) because no compiler would accept it, and only in-program suites can test it. An external suite that calls it by a literal name is left out of the run (`CBLT-W311`) before anything is compiled, instead of stopping the whole run with an error: leaving the program out exists so that one program does not take every other suite down, and an error that stops the run would do just that, one step earlier. The suite left out still counts as an error in every report, so the run fails and nothing reads it as a pass. A `CALL identifier` is only resolved at run time, so it still stops the run there. Whether a precompiler exists is a fact of the environment, so it is a field of the profile, like the compile command, and not a flag that every run would have to repeat.
 
 ## 7. Portable coverage

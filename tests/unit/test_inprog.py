@@ -5,6 +5,8 @@ precompiler ("exec_sql": "precompiler") and without one ("mock").
 The copies are generated from small synthetic programs and suites. No
 compiler is needed: the tests read the generated lines.
 """
+import contextlib
+import io
 import re
 import unittest
 
@@ -15,6 +17,7 @@ from cobalto import coverage, inprog
 from cobalto.cobparse import Program
 from cobalto.dsl import COUNTER_DIGITS, MAX_VERIFY_COUNT, RC_SAVE, parse_dsl
 from cobalto.inprog import InProgramError
+from test_cobparse import SORT_TABLE, SORTING
 
 RC_PROGRAM = program_text("""
     MAIN-PARA.
@@ -577,6 +580,66 @@ class WithPrecompilerTest(SqlCopyTestCase):
         when = self.find(lines, "WHEN 1")
         self.assertEqual(lines[when + 1].strip(), "MOVE -911 TO SQLCODE")
         self.assertFalse(any("CBLT-SQL-NO-MOCK" in ln for ln in lines))
+
+
+class SortFilesTest(TempDirTestCase):
+    """A SORT or MERGE with USING or GIVING opens its files itself, so a
+    MOCK FILE or a VERIFY on one of them does not reach those reads and
+    writes (CBLT-W312), and a MOCK FILE on a file with no statement to
+    replace has no effect at all (CBLT-W304)."""
+
+    def warnings(self, block, program=SORTING):
+        prog_path, source = self.write_cobol(program, "PROG.cbl")
+        self.sort_line = next((n for n, ln in enumerate(source.splitlines(), 1) if "SORT WORK-FILE" in ln), None)
+        suite = parse_dsl(self.write("SUITE.cblt", fixed(f"""
+            TESTSUITE TSTSORT 'Sort files'
+            PROGRAM PROG
+
+            TESTCASE 'one case'
+            {block}
+                RUN
+        """)))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            inprog.generate(suite, prog_path, [], with_coverage=False)
+        return [ln for ln in err.getvalue().splitlines() if ln.startswith("CBLT-W")]
+
+    def test_a_mocked_using_file_warns_even_with_reads_of_its_own(self):
+        out = self.warnings("    MOCK FILE IN-A\n    END-MOCK")
+        self.assertEqual(len(out), 1, out)
+        self.assertTrue(out[0].startswith("CBLT-W312: TSTSORT: IN-A is in the USING phrase of the SORT at "), out)
+        self.assertIn(f"PROG.cbl:{self.sort_line}: the SORT opens the real file itself", out[0])
+
+    def test_a_mocked_giving_file(self):
+        out = self.warnings("    MOCK FILE OUT-FILE\n    END-MOCK")
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("OUT-FILE is in the GIVING phrase of the SORT", out[0])
+
+    def test_a_verify_on_a_using_file_warns_too(self):
+        out = self.warnings("    VERIFY READ IN-A HAPPENED ONCE")
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("IN-A is in the USING phrase of the SORT", out[0])
+
+    def test_a_mocked_file_that_only_a_sort_opens_warns_with_w312_not_w304(self):
+        out = self.warnings("    MOCK FILE IN-B\n    END-MOCK")
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("CBLT-W312: TSTSORT: IN-B is in the USING phrase of the SORT", out[0])
+
+    def test_a_verify_of_an_operation_only_a_sort_does_is_still_an_error(self):
+        with self.assertRaises(InProgramError) as cm:
+            self.warnings("    VERIFY OPEN IN-B NEVER HAPPENED")
+        self.assertEqual(cm.exception.code, "E403")
+
+    def test_the_file_of_an_input_procedure_does_not_warn(self):
+        self.assertEqual(self.warnings("    MOCK FILE IN-C\n    END-MOCK"), [])
+
+    def test_a_mocked_file_with_nothing_to_replace_has_no_effect(self):
+        out = self.warnings("    MOCK FILE WORK-FILE\n    END-MOCK")
+        self.assertEqual(out, ["CBLT-W304: there are no input-output (WORK-FILE) statements in SORTING; "
+                               "the MOCK has no effect"])
+
+    def test_a_sort_of_a_table_does_not_warn(self):
+        self.assertEqual(self.warnings("    MOCK FILE TAB-FILE\n    END-MOCK", SORT_TABLE), [])
 
 
 if __name__ == "__main__":

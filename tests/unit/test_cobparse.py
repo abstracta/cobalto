@@ -1027,6 +1027,84 @@ class ConditionalPhraseTest(TempDirTestCase):
         self.assertEqual(self.phrases(statement(prog, "READ")), ["AT END", "NOT AT END"])
 
 
+SORTING = """
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. SORTING.
+    ENVIRONMENT DIVISION.
+    INPUT-OUTPUT SECTION.
+    FILE-CONTROL.
+        SELECT IN-A ASSIGN TO "in-a.dat".
+        SELECT IN-B ASSIGN TO "in-b.dat".
+        SELECT IN-C ASSIGN TO "in-c.dat".
+        SELECT OUT-FILE ASSIGN TO "out.dat".
+        SELECT WORK-FILE ASSIGN TO "work".
+    DATA DIVISION.
+    FILE SECTION.
+    FD  IN-A.
+    01  IN-A-REC                  PIC X(10).
+    FD  IN-B.
+    01  IN-B-REC                  PIC X(10).
+    FD  IN-C.
+    01  IN-C-REC                  PIC X(10).
+    FD  OUT-FILE.
+    01  OUT-REC                   PIC X(10).
+    SD  WORK-FILE.
+    01  WORK-REC.
+        05  WORK-KEY              PIC X(4).
+        05  FILLER                PIC X(6).
+    WORKING-STORAGE SECTION.
+    01  WS-FLAG                   PIC X.
+    PROCEDURE DIVISION.
+    MAIN-PARA.
+        SORT WORK-FILE ON ASCENDING KEY WORK-KEY
+            USING IN-A IN-B
+            GIVING OUT-FILE
+        MERGE WORK-FILE ON DESCENDING KEY WORK-KEY
+            USING IN-A IN-B
+            OUTPUT PROCEDURE 2000-OUT
+        SORT WORK-FILE ON ASCENDING KEY WORK-KEY
+            INPUT PROCEDURE 1000-IN
+            OUTPUT PROCEDURE 2000-OUT
+        STOP RUN.
+    1000-IN.
+        OPEN INPUT IN-A IN-C
+        READ IN-A
+        READ IN-C
+        RELEASE WORK-REC FROM IN-C-REC
+        CLOSE IN-A IN-C.
+    2000-OUT.
+        RETURN WORK-FILE
+            AT END MOVE "Y" TO WS-FLAG
+        END-RETURN.
+"""
+
+# A SORT of a table (COBOL 2002) has no files, so nothing to warn about.
+SORT_TABLE = """
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. SORTTAB.
+    ENVIRONMENT DIVISION.
+    INPUT-OUTPUT SECTION.
+    FILE-CONTROL.
+        SELECT TAB-FILE ASSIGN TO "tab.dat".
+    DATA DIVISION.
+    FILE SECTION.
+    FD  TAB-FILE.
+    01  TAB-REC                   PIC X(7).
+    WORKING-STORAGE SECTION.
+    01  WS-TABLE.
+        05  WS-ENTRY OCCURS 3 TIMES.
+            10  WS-KEY            PIC X(4).
+            10  WS-VAL            PIC 9(3).
+    PROCEDURE DIVISION.
+    MAIN-PARA.
+        OPEN INPUT TAB-FILE
+        READ TAB-FILE INTO WS-ENTRY(1)
+        CLOSE TAB-FILE
+        SORT WS-ENTRY ON ASCENDING KEY WS-KEY
+        STOP RUN.
+"""
+
+
 class SiteTest(TempDirTestCase):
     """Statements the in-program mode can mock: files, CALL, SQL, clock."""
 
@@ -1036,6 +1114,21 @@ class SiteTest(TempDirTestCase):
         self.assertEqual(found, [("OPEN", None), ("CLOSE", None), ("READ", "STOCK-FILE"),
                                  ("WRITE", "REPORT-FILE"), ("REWRITE", "STOCK-FILE"),
                                  ("START", "STOCK-FILE"), ("DELETE", "STOCK-FILE")])
+
+    def test_files_a_sort_or_merge_opens_itself(self):
+        prog, _ = self.parse(SORTING)
+        found = [(st.verb, phrase, file) for st, phrase, file in prog.sort_files()]
+        # the SD file and the procedures are not among them
+        self.assertEqual(found, [("SORT", "USING", "IN-A"), ("SORT", "USING", "IN-B"), ("SORT", "GIVING", "OUT-FILE"),
+                                 ("MERGE", "USING", "IN-A"), ("MERGE", "USING", "IN-B")])
+
+    def test_a_program_without_sort_has_no_sort_files(self):
+        prog, _ = self.parse(INVENTORY)
+        self.assertEqual(prog.sort_files(), [])
+
+    def test_a_sort_of_a_table_has_no_sort_files(self):
+        prog, _ = self.parse(SORT_TABLE)
+        self.assertEqual(prog.sort_files(), [])
 
     def details(self, op):
         prog, _ = self.parse(INVENTORY)

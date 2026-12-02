@@ -288,6 +288,15 @@ class Generator:
                             t.sites.append(Site(t, st, op, det))
                     elif f == t.name:
                         t.sites.append(Site(t, st, op, det))
+                # a SORT or MERGE with USING or GIVING opens the real file itself:
+                # neither the MOCK FILE nor a VERIFY reaches it
+                sorted_at = [(st, ph) for st, ph, f in p.sort_files() if f == t.name]
+                if sorted_at:
+                    st, ph = sorted_at[0]
+                    path, line = p.origin_of_line(st.line)
+                    warn("W312", suite=s.id, file=t.name, phrase=ph, verb=st.verb, where=f"{path}:{line}")
+                elif t.mocks and not t.sites:
+                    warn("W304", kind=f"input-output ({t.name})", program=p.program_id)
             elif t.kind == "SQL":
                 want = re.sub(r"\s+", "", t.name)
                 for st, text in p.sql_sites():

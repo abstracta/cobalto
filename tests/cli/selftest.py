@@ -1291,6 +1291,252 @@ def w304(p):
 """))
 
 
+SORTUSE = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SORTUSE.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT TXN-FILE ASSIGN TO "build/txn-in.dat"
+               ORGANIZATION IS LINE SEQUENTIAL.
+           SELECT OUT-FILE ASSIGN TO "build/txn-out.dat"
+               ORGANIZATION IS LINE SEQUENTIAL.
+           SELECT SORT-WORK ASSIGN TO "build/sortwk".
+       DATA DIVISION.
+       FILE SECTION.
+       FD  TXN-FILE.
+       01  TXN-REC                   PIC X(15).
+       FD  OUT-FILE.
+       01  OUT-REC                   PIC X(15).
+       SD  SORT-WORK.
+       01  SW-REC.
+           05  SW-ACCOUNT            PIC X(8).
+           05  SW-AMOUNT             PIC 9(7).
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           SORT SORT-WORK ON ASCENDING KEY SW-ACCOUNT
+               USING TXN-FILE
+               GIVING OUT-FILE
+           STOP RUN.
+"""
+
+
+@scenario("W312", "MOCK FILE on the USING and GIVING files of a SORT: warns that the SORT uses the real files", rc=0,
+          expect=("CBLT-W312: TSTSRTUS: TXN-FILE is in the USING phrase of the SORT at src/SORTUSE.cbl:23",
+                  "CBLT-W312: TSTSRTUS: OUT-FILE is in the GIVING phrase of the SORT at src/SORTUSE.cbl:23",
+                  "so MOCK FILE and VERIFY on TXN-FILE do not apply to it",
+                  "Cases: 1  Asserts: 1  Failures: 0"))
+def w312(p):
+    p.write("src/SORTUSE.cbl", SORTUSE)
+    p.write("tests/SORTUSE.cblt", """\
+       TESTSUITE TSTSRTUS 'SORT with USING and GIVING'
+       PROGRAM SORTUSE
+
+       TESTCASE 'the step ends'
+           MOCK FILE TXN-FILE
+               ON READ
+                   SET CBLT-AT-END TO TRUE
+           END-MOCK
+           MOCK FILE OUT-FILE
+           END-MOCK
+           RUN
+           VERIFY STOP HAPPENED ONCE
+""")
+
+
+@scenario("W304-FILE", "MOCK FILE on a file with no statement to replace: warns that the MOCK has no effect", rc=0,
+          expect=("CBLT-W304: there are no input-output (SORT-WORK) statements in SORTUSE; the MOCK has no effect",
+                  "Cases: 1  Asserts: 1  Failures: 0"))
+def w304_file(p):
+    p.write("src/SORTUSE.cbl", SORTUSE)
+    p.write("tests/SORTUSE.cblt", """\
+       TESTSUITE TSTSRTWK 'Mock of a sort work file'
+       PROGRAM SORTUSE
+
+       TESTCASE 'the step ends'
+           MOCK FILE SORT-WORK
+           END-MOCK
+           RUN
+           VERIFY STOP HAPPENED ONCE
+""")
+
+
+MERGE_FD = """\
+       DATA DIVISION.
+       FILE SECTION.
+       FD  IN-A.
+       01  A-REC                     PIC X(15).
+       FD  IN-B.
+       01  B-REC                     PIC X(15).
+       FD  OUT-FILE.
+       01  OUT-REC                   PIC X(15).
+       SD  MERGE-WORK.
+       01  MW-REC.
+           05  MW-ACCOUNT            PIC X(8).
+           05  MW-AMOUNT             PIC 9(7).
+"""
+
+
+def merge_program(name, out_path, tail):
+    return f"""\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. {name}.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT IN-A ASSIGN TO "data/merge-a.dat"
+               ORGANIZATION IS LINE SEQUENTIAL.
+           SELECT IN-B ASSIGN TO "data/merge-b.dat"
+               ORGANIZATION IS LINE SEQUENTIAL.
+           SELECT OUT-FILE ASSIGN TO "{out_path}"
+               ORGANIZATION IS LINE SEQUENTIAL.
+           SELECT MERGE-WORK ASSIGN TO "build/mergewk".
+""" + MERGE_FD + tail
+
+
+@scenario("W312-MERGE", "MERGE with USING and GIVING warns as a SORT does; with an OUTPUT PROCEDURE, its WRITE is mocked",
+          rc=0,
+          expect=("CBLT-W312: TSTMRGUS: IN-A is in the USING phrase of the MERGE at src/MERGEUSE.cbl:27",
+                  "CBLT-W312: TSTMRGUS: OUT-FILE is in the GIVING phrase of the MERGE at src/MERGEUSE.cbl:27",
+                  "PASS  the report gets the merged records in order",
+                  "Cases: 2  Asserts: 5  Failures: 0"),
+          absent=("IN-B is in", "TSTMRGOU: OUT-FILE", "CBLT-W304", "CBLT-E"))
+def w312_merge(p):
+    p.write("data/merge-a.dat", "AC0000100000010\nAC0000300000030\n")
+    p.write("data/merge-b.dat", "AC0000200000020\nAC0000400000040\n")
+    p.write("src/MERGEUSE.cbl", merge_program("MERGEUSE", "build/merge-out.dat", """\
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           MERGE MERGE-WORK ON ASCENDING KEY MW-ACCOUNT
+               USING IN-A IN-B
+               GIVING OUT-FILE
+           STOP RUN.
+"""))
+    p.write("src/MERGEOUT.cbl", merge_program("MERGEOUT", "build/merge-rpt.dat", """\
+       WORKING-STORAGE SECTION.
+       01  WS-EOF                    PIC X VALUE "N".
+       01  WS-COUNT                  PIC 9(4) VALUE 0.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           MERGE MERGE-WORK ON ASCENDING KEY MW-ACCOUNT
+               USING IN-A IN-B
+               OUTPUT PROCEDURE 2000-REPORT
+           STOP RUN.
+       2000-REPORT.
+           OPEN OUTPUT OUT-FILE
+           PERFORM UNTIL WS-EOF = "Y"
+               RETURN MERGE-WORK
+                   AT END MOVE "Y" TO WS-EOF
+                   NOT AT END
+                       ADD 1 TO WS-COUNT
+                       WRITE OUT-REC FROM MW-REC
+               END-RETURN
+           END-PERFORM
+           CLOSE OUT-FILE.
+"""))
+    p.write("tests/MERGEUSE.cblt", """\
+       TESTSUITE TSTMRGUS 'MERGE with USING and GIVING'
+       PROGRAM MERGEUSE
+
+       TESTCASE 'the step ends'
+           MOCK FILE IN-A
+               ON READ
+                   SET CBLT-AT-END TO TRUE
+           END-MOCK
+           MOCK FILE OUT-FILE
+           END-MOCK
+           RUN
+           VERIFY STOP HAPPENED ONCE
+""")
+    p.write("tests/MERGEOUT.cblt", """\
+       TESTSUITE TSTMRGOU 'MERGE with an OUTPUT PROCEDURE'
+       PROGRAM MERGEOUT
+
+       WORKING-STORAGE SECTION.
+       01  T-FIRST                   PIC X(15) VALUE SPACES.
+       01  T-LAST                    PIC X(15) VALUE SPACES.
+
+       TESTCASE 'the report gets the merged records in order'
+           MOCK FILE OUT-FILE
+               ON WRITE
+                   IF CBLT-WRITE-COUNT = 1
+                       MOVE OUT-REC TO T-FIRST
+                   END-IF
+                   MOVE OUT-REC TO T-LAST
+           END-MOCK
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 4
+           EXPECT T-FIRST TO BE 'AC0000100000010'
+           EXPECT T-LAST TO BE 'AC0000400000040'
+           VERIFY WRITE OUT-FILE HAPPENED 4 TIMES
+""")
+
+
+@scenario("SORT-TABLE", "SORT of a table: no files, so no warning, and the case runs", rc=0,
+          expect=("PASS  the table comes out sorted by key", "Cases: 1  Asserts: 5  Failures: 0"),
+          absent=("CBLT-W", "CBLT-E"))
+def sort_table(p):
+    p.write("src/SORTTAB.cbl", """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SORTTAB.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT TAB-FILE ASSIGN TO "data/tab-in.dat"
+               ORGANIZATION IS LINE SEQUENTIAL.
+       DATA DIVISION.
+       FILE SECTION.
+       FD  TAB-FILE.
+       01  TAB-REC                   PIC X(7).
+       WORKING-STORAGE SECTION.
+       01  WS-EOF                    PIC X VALUE "N".
+       01  WS-N                      PIC 9 VALUE 0.
+       01  WS-TABLE.
+           05  WS-ENTRY OCCURS 3 TIMES.
+               10  WS-KEY            PIC X(4).
+               10  WS-VAL            PIC 9(3).
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           OPEN INPUT TAB-FILE
+           PERFORM UNTIL WS-EOF = "Y"
+               READ TAB-FILE
+                   AT END MOVE "Y" TO WS-EOF
+                   NOT AT END
+                       ADD 1 TO WS-N
+                       MOVE TAB-REC TO WS-ENTRY(WS-N)
+               END-READ
+           END-PERFORM
+           CLOSE TAB-FILE
+           SORT WS-ENTRY ON ASCENDING KEY WS-KEY
+           STOP RUN.
+""")
+    p.write("tests/SORTTAB.cblt", """\
+       TESTSUITE TSTSRTTB 'SORT of a table'
+       PROGRAM SORTTAB
+
+       TESTCASE 'the table comes out sorted by key'
+           MOCK FILE TAB-FILE
+               ON READ
+                   EVALUATE CBLT-READ-COUNT
+                       WHEN 1
+                           MOVE "CCCC003" TO TAB-REC
+                       WHEN 2
+                           MOVE "AAAA001" TO TAB-REC
+                       WHEN 3
+                           MOVE "BBBB002" TO TAB-REC
+                       WHEN OTHER
+                           SET CBLT-AT-END TO TRUE
+                   END-EVALUATE
+           END-MOCK
+           RUN
+           EXPECT WS-KEY(1) TO BE 'AAAA'
+           EXPECT WS-KEY(2) TO BE 'BBBB'
+           EXPECT WS-KEY(3) TO BE 'CCCC'
+           EXPECT WS-VAL(3) TO BE NUMERIC 3
+           VERIFY READ TAB-FILE HAPPENED 4 TIMES
+""")
+
+
 # --- embedded SQL without a precompiler ("exec_sql": "mock") --------------
 # The programs and suites are in tests/fixtures/sql: an account debit that
 # commits or rolls back, and a cursor with EXEC SQL WHENEVER.
