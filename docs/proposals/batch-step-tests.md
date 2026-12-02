@@ -138,7 +138,22 @@ cobalto test --update-golden
 
 After the run, for each `EXPECT FILE ... TO MATCH` that failed, the CLI writes the captured output over the golden file and lists every file it wrote under a new warning code. The run still reports those cases as failed: an update never turns a failure into a pass in the same run. The next run compares against the new files. A golden file that does not exist is an error before the run (section 7), except with `--update-golden`, which creates it.
 
-This is the file counterpart of `cobalto suggest --fill-expected`: it records what the program does today, for a person to review in the diff of the commit. It needs the captures on this machine, so in phase 1 it works with local profiles only.
+This is the file counterpart of `cobalto suggest --fill-expected`: it records what the program does today, for a person to review in the diff of the commit. It needs the captures on this machine, so in phase 1 it works where they already are: the local profiles and `remote-sim`.
+
+In phase 2, once captures come back from remote hosts, it works with remote profiles too, and on the manual path as `cobalto report --data DIR --update-golden`. Recording on the host matters for two reasons:
+
+- **The host is where the program really runs.** A golden file that characterizes a program should record what it does there. For a program that compiles only on the host, for example because it uses extensions of its compiler, it is the only way to get a golden file.
+- **A text golden file serves every profile.** The CLI decodes the capture with the host's `data_encoding` and writes UTF-8 (section 6.6), so a golden file recorded on the host also compares locally, and the other way round. When GnuCOBOL writes something else, that shows up as a difference, which is what a port or a migration needs to see.
+
+A `BINARY` golden file holds the host's bytes: a `COMP-3` or a `COMP` field in EBCDIC is not the same bytes as in ASCII. Compared on another kind of host it fails, and it can never pass by mistake, since equal bytes mean equal output. To keep one per host side by side, a path can name the profile (section 2.5).
+
+### 2.5 Paths per profile
+
+```
+EXPECT FILE DEBIT-FILE TO MATCH BINARY 'tests/data/{profile}/debits.bin'
+```
+
+In the path of `MOCK FILE ... FROM` and of `EXPECT FILE ... TO MATCH`, `{profile}` is replaced by the name of the profile of the run, such as `gnucobol` or `vms-vsi-cobol`. It is meant for `BINARY` data, whose bytes depend on the host. Text files rarely need it, since the CLI converts them for each host. When the file for the running profile does not exist, it is `E408`, as for any other path, except that `--update-golden` creates a golden file. Typed fixtures (section 6.5) remain the portable answer for binary data. The placeholder is the cheap step until they exist (phase 2).
 
 ## 3. Where the step runs: three alternatives
 
@@ -342,7 +357,7 @@ A profile gains these fields (the names are tentative):
 | z/OS (no profile) | One DD statement per name in the generated JCL, with datasets allocated `RECFM=FB` and `LRECL` the record length. Text fixtures converted to EBCDIC by the CLI (the standard library has `cp037`, `cp500` and `cp1140`) and uploaded in binary, so that no second conversion happens on the way | Not verified |
 | `microfocus` (template) | To be found out: whether the `DD_` and `dd_` environment variables that GnuCOBOL follows work the same way | Not verified |
 
-The manual path stays as it is. `--generate-only` stages the converted data files next to the sources, and the manifest lists the bindings and the comparisons (new fields). `cobalto report` reads the verdicts from the `A` records as it does today. The field diff needs the captures brought back as well, for example with a new `report --data DIR`. Without them, the console says the detail is not available.
+The manual path stays as it is. `--generate-only` stages the converted data files next to the sources, and the manifest lists the bindings and the comparisons (new fields). `cobalto report` reads the verdicts from the `A` records as it does today. The field diff needs the captures brought back as well, for example with a new `report --data DIR`, which with `--update-golden` also writes golden files from them (phase 2, section 2.4). Without them, the console says the detail is not available.
 
 ## 6. Record formats and file organizations
 
@@ -446,7 +461,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
    - In the generated copy: the `SELECT`s, `FD`s, captures and comparison, the open-state tracking, and captures that stop at the first stop.
    - In the CLI: the layout calculator, the check and conversion of data files through `data_encoding`, the bindings through `DD_`, the field diff, `--update-golden`, and the messages of section 7.
    - Tests: unit tests per module, scenarios per code, the dialect check on a copy with generated files, and an interface case of `LOANBTCH.cblt` rewritten with a fixture and golden files. A `CHANGELOG.md` entry.
-2. **Phase 2.** Variable-length records. Staging and binding of data files on OpenVMS, verified on a real host. Bringing captures back from remote hosts for the diff.
+2. **Phase 2.** Variable-length records. Staging and binding of data files on OpenVMS, verified on a real host. Bringing captures back from remote hosts for the diff and for `--update-golden`, also on the manual path. The `{profile}` placeholder in paths.
 3. **Phase 3.** Indexed and relative files, and files updated in place, through alternative B. Typed fixtures.
 4. **Later.** The step mode, together with a z/OS profile.
 
@@ -456,7 +471,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 2. **Placement.** Decided: `EXPECT FILE` goes only in a `TESTCASE`, not in `AFTER-EACH`, in phase 1. A default that a case can replace is noted as the design to start from if it is ever needed (section 2.2).
 3. **Characters.** Decided: not limited to ASCII. Text files go through the profile's `data_encoding`, which is `ascii` when the profile does not say (section 6.6).
 4. **Diff size.** Decided: the console shows 3 differences, `-v` and `results.json` up to 100, and the output says when there were more. The CLI aligns the files before it lists them, and falls back to a positional diff, saying so, above a limit (section 4.5).
-5. **Remote updates.** Should `--update-golden` work with remote profiles once captures can be brought back?
+5. **Remote updates.** Decided: yes, in phase 2, for text and `BINARY` golden files, also on the manual path, with a `{profile}` placeholder in paths for data that depends on the host (sections 2.4 and 2.5).
 6. **Which `WRITE` wrote a record.** Should each captured record keep the `WRITE` that wrote it, so the diff names one layout instead of every candidate?
 7. **Limits.** Is 9,999 data files per run enough, or should the names use letters too?
 8. **Naming a file by its DD or `ASSIGN` name.** Should `MOCK FILE` and `EXPECT FILE` also accept the `ASSIGN` target (`'LOANIN'`) next to the `SELECT` name, for people who know the job better than the program?
