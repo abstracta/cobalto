@@ -1116,13 +1116,32 @@ def e501(p):
           absent=("CBLT-E500", "does not exist", "debugging TSTAEXT"))
 def e502(p):
     """The suite exists, so the error is not E500: it is left out with this
-    profile, and nothing is compiled for it."""
+    profile, and nothing is compiled for it. debug lists the suites with a
+    pass whose warnings are muted, so each warning comes out once, and
+    CBLT-W311 only for the suite it debugs."""
     base_project(p)
     sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
     p.write("tests/A.cblt", SUITE_CALLS_SQL)
-    r = subprocess.run([*CLI, "debug", "--suite", "TSTCALC"], cwd=p.root, capture_output=True, text=True,
-                       timeout=600)
-    assert r.returncode == 0 and "debugging TSTCALC" in r.stdout, r.stdout + r.stderr
+    # an in-program suite whose MOCK SQL has nothing to mock (CBLT-W304)
+    p.write("tests/NOSQL.cblt", suite_in("""\
+       TESTCASE 'mocked sql without sql'
+           MOCK SQL
+               CONTINUE
+           END-MOCK
+           PERFORM 4000-INC
+           EXPECT WS-COUNT TO BE NUMERIC 1
+""").replace("TSTCALCI", "TSTNOSQL"))
+
+    def debug(suite):
+        return subprocess.run([*CLI, "debug", "--suite", suite], cwd=p.root, capture_output=True, text=True,
+                              timeout=600)
+    r = debug("TSTCALC")
+    # with the colon: W309 names CBLT-W311 in its text, and W311 names CBLT-W309
+    counts = [r.stderr.count(code) for code in ("CBLT-W309:", "CBLT-W304:", "CBLT-W311:")]
+    assert r.returncode == 0 and "debugging TSTCALC" in r.stdout and counts == [1, 1, 0], r.stdout + r.stderr
+    r = debug("TSTAEXT")
+    counts = [r.stderr.count(code) for code in ("CBLT-W309:", "CBLT-W304:", "CBLT-W311:", "CBLT-E502:")]
+    assert r.returncode == 2 and counts == [1, 1, 1, 1], r.stdout + r.stderr
 
 
 # --- E6xx / W60x: suggest -------------------------------------------------

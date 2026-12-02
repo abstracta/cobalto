@@ -1,4 +1,5 @@
 """Message catalog, versions and the JSON output channel of the Cobalto CLI."""
+import contextlib
 import json
 import sys
 
@@ -87,8 +88,26 @@ def compile_error_line(detail):
 
 
 def warn(code, **kw):
-    """Prints a warning from the catalog on stderr."""
-    print(msg(code, **kw), file=sys.stderr)
+    """Prints a warning from the catalog on stderr, unless it is raised
+    inside muted_warnings."""
+    if not _MUTED:
+        print(msg(code, **kw), file=sys.stderr)
+
+
+_MUTED = []
+
+
+@contextlib.contextmanager
+def muted_warnings():
+    """The warnings raised inside are not printed. Only for a pass whose
+    warnings a later pass of the same command prints again, so that none
+    is lost: 'debug' lists the suites with one call to generate and builds
+    the one it debugs with another (see cmd_debug)."""
+    _MUTED.append(True)
+    try:
+        yield
+    finally:
+        _MUTED.pop()
 
 
 def emit_json(data):

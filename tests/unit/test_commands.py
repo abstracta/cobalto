@@ -108,7 +108,9 @@ class ErrorReportsTest(TempDirTestCase):
 class DebugSuiteLeftOutTest(TempDirTestCase):
     """debug of an external suite left out of the run (CBLT-W311) says so
     (CBLT-E502), instead of saying that the suite does not exist. Both
-    errors are raised before anything is compiled."""
+    errors are raised before anything is compiled. debug lists the suites
+    with a first call to generate whose warnings are muted, so each
+    warning comes out once."""
 
     def setUp(self):
         super().setUp()
@@ -141,13 +143,18 @@ class DebugSuiteLeftOutTest(TempDirTestCase):
                                  f"{os.path.join('src', 'ACCTSRC.cbl')}, {os.path.join('src', 'OTHERSQL.cbl')}, "
                                  "which it calls (CBLT-W311); a program with EXEC SQL is tested with an in-program "
                                  "suite (PROGRAM and MOCK SQL)")
-        self.assertIn("CBLT-W311: TSTA is left out of the run", err)
+        # each warning once: W309 for each program left out of the build,
+        # W311 for each program the suite calls
+        self.assertEqual(err.count(f"CBLT-W309: {os.path.join('src', 'ACCTSRC.cbl')} "), 1)
+        self.assertEqual(err.count(f"CBLT-W309: {os.path.join('src', 'OTHERSQL.cbl')} "), 1)
+        self.assertEqual(err.count("CBLT-W311: TSTA is left out of the run"), 2)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, ".vscode")))
 
     def test_a_suite_that_does_not_exist_is_still_e500_and_the_list_has_only_suites_that_run(self):
-        e, _ = self.debug("nope")
+        e, err = self.debug("nope")
         self.assertEqual(e.code, "E500")
         self.assertEqual(str(e), "CBLT-E500: debug: suite 'nope' does not exist; available: TSTB")
+        self.assertEqual(err, "")   # nothing was built: the listing pass prints no warnings
 
     def test_with_a_precompiler_the_suite_is_not_left_out(self):
         self.write("cblt.json", json.dumps({"profiles": {"pre": {"extends": "gnucobol-debug",

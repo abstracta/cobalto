@@ -1,10 +1,12 @@
-"""Unit tests for cobalto.messages: the error object of the JSON outputs and
-the line of a compile error."""
+"""Unit tests for cobalto.messages: the error object of the JSON outputs,
+muted warnings and the line of a compile error."""
+import contextlib
+import io
 import unittest
 
 import support  # noqa: F401  (puts src/ on sys.path)
 
-from cobalto.messages import CobaltoError, compile_error_line
+from cobalto.messages import CobaltoError, compile_error_line, msg, muted_warnings, warn
 
 
 class CobaltoErrorTest(unittest.TestCase):
@@ -23,6 +25,37 @@ class CobaltoErrorTest(unittest.TestCase):
         e = CobaltoError("E202", extra=extra, rc=1)
         extra["output"] = "later"
         self.assertNotIn("output", e.as_json())
+
+
+class MutedWarningsTest(unittest.TestCase):
+    def warn_to_text(self, body):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            body()
+        return err.getvalue()
+
+    def test_a_warning_inside_is_not_printed_and_one_after_it_is(self):
+        def body():
+            with muted_warnings():
+                warn("W309", program="src/A.cbl")
+            warn("W309", program="src/B.cbl")
+        self.assertEqual(self.warn_to_text(body), msg("W309", program="src/B.cbl") + "\n")
+
+    def test_the_mute_ends_when_an_error_leaves_it(self):
+        def body():
+            with self.assertRaises(CobaltoError):
+                with muted_warnings():
+                    raise CobaltoError("E100", patterns=["tests/*.cblt"])
+            warn("W309", program="src/B.cbl")
+        self.assertIn("src/B.cbl", self.warn_to_text(body))
+
+    def test_mutes_nest(self):
+        def body():
+            with muted_warnings():
+                with muted_warnings():
+                    pass
+                warn("W309", program="src/A.cbl")
+        self.assertEqual(self.warn_to_text(body), "")
 
 
 class CompileErrorLineTest(unittest.TestCase):

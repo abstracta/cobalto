@@ -13,6 +13,7 @@ Until 1.0, a minor version can change the CLI, the suite language and the file f
 - When several targets cover one `EXEC SQL` statement, every one of them counts it and the mock with the longest text applies. Until now only the first target saw the statement, so a catch-all `MOCK SQL` hid it from `VERIFY SQL 'COMMIT'`, and `VERIFY SQL 'COMMIT' NEVER HAPPENED` could pass after a `COMMIT`.
 - SQL declarations in the `PROCEDURE DIVISION` (`INCLUDE`, `DECLARE`, `BEGIN`/`END DECLARE SECTION`, `WHENEVER`) are no longer matched by `MOCK SQL` or counted by `VERIFY SQL`, with or without a precompiler.
 - `VERIFY SQL` accepts a quoted text with spaces, such as `VERIFY SQL 'UPDATE ACCOUNT' HAPPENED ONCE`, which was a DSL error.
+- `cobalto debug` prints each warning once. It lists the suites with a first pass and then builds the suite it debugs with a second one, and both printed the same warnings: `CBLT-W304` came out twice, and so did `CBLT-W309` with `"exec_sql": "mock"`. The first pass now prints none, so `CBLT-W311` no longer comes out for suites that are not being debugged, and `CBLT-E500` comes out alone.
 
 ## 0.8.0 - 2026-11-22
 
