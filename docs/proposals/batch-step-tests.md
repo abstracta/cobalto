@@ -122,7 +122,7 @@ In in-program mode the move is generated only when the suite or the program name
 
 **A stop inside a performed paragraph has other effects that #36 does not change.** In the in-program copy, a `STOP RUN` ends the case, not the process. It sets `CBLT-STOPPED` (design.md, 6.4), and the statements that follow it in the same paragraph are skipped. The paragraph that performed it still runs what comes after its `PERFORM`, so the read loop goes on, and records are written that production would never write. In appendix A.8, after the second record performs the abend paragraph, the copy still processes the third record, and `VERIFY STOP HAPPENED ONCE` counts 2 stops.
 
-For a step test, that means **a capture stops recording at the first stop** (rule 11 of section 4.4), so the output compared with the golden file is the one production would leave. Making a stop end `RUN` outright would fix the counters and `VERIFY STOP` as well, for every suite. design.md (6.4) explains why the copy does not jump out of an active `PERFORM`, and changing that is outside this proposal (section 10).
+For a step test, that means **a capture stops recording at the first stop** (rule 11 of section 4.4), so the output compared with the golden file is the one production would leave. Making a stop end `RUN` outright would fix the counters and `VERIFY STOP` as well, for every suite. design.md (6.4) explains why the copy does not jump out of an active `PERFORM`. [abstracta/cobalto#53](https://github.com/abstracta/cobalto/issues/53) proposes the other way: extending the guard to every statement that can run after a stop. That change is outside this proposal and does not block it. Once it is in, rule 11 stays as a safety net.
 
 `RETURN-CODE` is not COBOL 85: under `-std=cobol85` GnuCOBOL rejects it with `'RETURN-CODE' is not defined` (appendix A.3). #36 generates its statements only when the suite or the program uses `RETURN-CODE`, so `tests/dialects/` is unaffected. A suite that checks `RETURN-CODE` with a strict COBOL 85 profile fails to compile, just as a program that used it would. A COBOL 85 program can still end with a return code: under `-std=cobol85` GnuCOBOL 3.2 accepts `STOP RUN WITH ERROR STATUS 3`, and the program exits with 3, while `GOBACK RETURNING 3` is a syntax error (appendix A.9). No suite in that dialect can read that code through `RETURN-CODE`. The suite fails to compile if it tries, so nothing passes silently. Only the step mode (section 3.3) would observe it.
 
@@ -276,7 +276,7 @@ It is worth reconsidering if the size of the generated code becomes a problem.
 8. **The program's declaratives also see the generated files.** A `USE AFTER STANDARD ERROR PROCEDURE ON INPUT` (or `OUTPUT`) applies to them, since it names an open mode and not a file. The error still reaches the assert through the generated file's own `FILE STATUS`, but the program's procedure runs first. The reference has to say so.
 9. **Counters.** The comparison counts records in `PIC 9(9)`, the width of the `VERIFY` counters since #42 (`dsl.COUNTER_DIGITS`). Each count uses the same `ON SIZE ERROR CONTINUE` as those counters, so a full count stays at 999,999,999 instead of wrapping to zero, as a counter without that clause does with GnuCOBOL 3.2 (appendix A.6). The count only places a difference in the file. The verdict compares record by record, and a file that ends before the other is a difference whatever the count says.
 10. **`--update-golden`** never changes the outcome of the run that wrote the files.
-11. **A capture stops at the program's first stop.** A record written after the first `STOP RUN`, `GOBACK` or `EXIT PROGRAM` of the case is not captured, since production would never write it (section 2.3). `VERIFY WRITE` still counts every `WRITE` the copy executed.
+11. **A capture stops at the program's first stop.** A record written after the first `STOP RUN`, `GOBACK` or `EXIT PROGRAM` of the case is not captured, since production would never write it (section 2.3). `VERIFY WRITE` still counts every `WRITE` the copy executed, until #53 keeps the copy from running past the stop.
 
 ### 4.5 What the CLI adds
 
@@ -477,7 +477,9 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 3. **Phase 3.** Indexed and relative files, and files updated in place, through alternative B. Typed fixtures.
 4. **Later.** The step mode, together with a z/OS profile.
 
-## 10. Open questions
+## 10. Decisions on the open questions
+
+The questions below were open when this proposal was first published. Each one now records what was decided and where the document says it.
 
 1. **Syntax.** Decided: `EXPECT FILE f TO MATCH 'g'`, not `VERIFY FILE`, plus `EXPECT FILE f TO BE EMPTY`, with `IGNORING` left for later (section 2.2).
 2. **Placement.** Decided: `EXPECT FILE` goes only in a `TESTCASE`, not in `AFTER-EACH`, in phase 1. A default that a case can replace is noted as the design to start from if it is ever needed (section 2.2).
@@ -487,7 +489,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 6. **Which `WRITE` wrote a record.** Decided: in phase 1, each captured record starts with 5 digits that number its `WRITE`, so the diff names one layout and the statement, with its file and line (section 4.5).
 7. **Limits.** Decided: 9,999 data files per run, no letters. A run over the limit stops with `E412` before it starts, with the limit as a parameter so a z/OS profile can lower it later, and bindings use relative paths (section 5.1).
 8. **Naming a file by its DD or `ASSIGN` name.** Decided: the `SELECT` name stays the only key. The `ASSIGN` target is recorded for a hint in `E403` and a label in the console, the diff and `results.json` (section 2.1).
-9. **A stop that ends `RUN`.** After a `STOP RUN` in a performed paragraph, the copy keeps running the caller (appendix A.8). #36 gives back the return code of the first stop, and this proposal makes captures stop there, but the counters and `VERIFY STOP` still see what ran after it. Is it worth an issue of its own to make a stop end `RUN` for every suite, given the reasons design.md (6.4) gives for the guard per paragraph?
+9. **A stop that ends `RUN`.** Decided: an issue of its own, [abstracta/cobalto#53](https://github.com/abstracta/cobalto/issues/53), which extends the guard of the stop to every statement that can run after it, in the generated copy only. One process per test case was set aside: it would make a `GO TO` out of the stop safe, but it changes the driver, every host and what a suite means. Its real value, containing crashes, is a different feature.
 
 ## Appendix A. Experiments
 
