@@ -20,7 +20,7 @@ What we recommend:
 2. **Compare in generated COBOL** inside the in-program copy, with one assert per comparison, through the existing results protocol. The CLI checks fixtures and golden files before the run. When the captured output is on this machine, it also adds a diff by record and field after the run (section 4). Nothing in `src/cobalto/lib/` changes, and the results file gets no new record type.
 3. **Bind every generated data file through a logical name** of at most eight characters (`CBLT0001`), and let the profile decide what that name points to: an environment variable `DD_CBLT0001` with GnuCOBOL, a `DEFINE` in the DCL run script on OpenVMS, a DD statement in JCL on z/OS (section 5).
 4. **Start with sequential files and fixed-length records.** Variable-length records, indexed and relative files, files updated in place, and remote hosts come in later phases. Each phase has its open points listed here (sections 6 and 9).
-5. **Check the return code with `EXPECT RETURN-CODE` after `RUN`.** Pull request #36 keeps it across Cobalto's own calls and gives back the value of the first stop of the case. The operand of `STOP RUN RETURNING` is still lost and needs a fix in the same mechanism. Captures stop recording at the first stop, because after a stop inside a performed paragraph the copy keeps running (section 2.3).
+5. **Check the return code with `EXPECT RETURN-CODE` after `RUN`.** Pull request #36 keeps it across Cobalto's own calls and gives back the value of the first stop of the case, including the value of `RETURNING`, `GIVING` and `WITH ERROR STATUS`. Captures stop recording at the first stop, because after a stop inside a performed paragraph the copy keeps running (section 2.3).
 6. **Defer a step mode** that runs the unmodified program as a process of its own. It is the only way to see the return code as the operating system reports it, and to exercise the job's own file bindings. It pays off most on z/OS, which has no profile yet (section 3.3).
 
 ### What a test looks like
@@ -100,23 +100,24 @@ EXPECT FILE file-name TO MATCH [BINARY] 'path' [RECORD n] [LAYOUT item ...]
 
 ### 2.3 Return code
 
-No new item is needed: the suite checks `RETURN-CODE` after `RUN`. Pull request #36, the pull request for #35, does three things when the suite or the program uses `RETURN-CODE`:
+No new item is needed: the suite checks `RETURN-CODE` after `RUN`. Pull request #36, the pull request for #35, does four things when the suite or the program uses `RETURN-CODE`:
 
 - it keeps `RETURN-CODE` intact across the `CALL`s that Cobalto adds;
 - it sets it to zero at the start of each test case and before the suite returns to the driver;
-- since commit `72f2a21`, it saves `RETURN-CODE` at the first `STOP RUN`, `GOBACK` or `EXIT PROGRAM` of the case into an internal item, and gives it back after `RUN` when the case stopped.
+- since commit `72f2a21`, it saves `RETURN-CODE` at the first `STOP RUN`, `GOBACK` or `EXIT PROGRAM` of the case into an internal item, and gives it back after `RUN` when the case stopped;
+- since commit `cb7786e`, at that first stop it first moves to `RETURN-CODE` the value the stop gives back: the operand of `RETURNING` or `GIVING` on `STOP RUN`, `GOBACK` and `EXIT PROGRAM`, and the value of `STOP RUN WITH ERROR STATUS` or `WITH NORMAL STATUS`, which give 1 and 0 when they have none, as GnuCOBOL 3.2 does.
 
 So `EXPECT RETURN-CODE TO BE NUMERIC 8`, or `TO BE LESS THAN 5` for a step that a `COND=(4,LT)` lets through, reads the value the job step would end with. That holds even when the program stops inside a paragraph it reached with `PERFORM` and the copy keeps running afterwards (appendix A.8).
 
-**What is left: the operand of `RETURNING` or `GIVING`.** `STOP RUN RETURNING 12` sets the step's return code without naming `RETURN-CODE`, and the unmodified program exits with that value. `GOBACK RETURNING` and `GIVING` were not tried. In the copy the statement is rewritten to end the case, its operand is lost, and `EXPECT RETURN-CODE` reads 0. We verified this with #36 at `72f2a21` (appendix A.9). It is also a silent pass: `EXPECT RETURN-CODE TO BE NUMERIC 0` passes on a program that ends with `RETURNING 12`.
+**The value of `RETURNING`, `GIVING` and `WITH STATUS`.** `STOP RUN RETURNING 12` sets the step's return code without naming `RETURN-CODE`, and the unmodified program exits with that value. Up to `72f2a21` the copy lost it: the statement was rewritten to end the case, and `EXPECT RETURN-CODE` read 0, a silent pass for `TO BE NUMERIC 0` (appendix A.9). Since `cb7786e` the copy moves that value to `RETURN-CODE` first. With #36 at `2e3ec51`, `STOP RUN RETURNING 4`, `STOP RUN RETURNING 12` and `GOBACK RETURNING 8` in a performed paragraph, and `STOP RUN WITH ERROR STATUS` with no value, read 4, 12, 8 and 1 after `RUN`. Those are the exit statuses of the same programs compiled on their own (appendix A.9).
 
-The fix belongs to the same mechanism as #36, not to this proposal. The rewritten stop should move the operand to `RETURN-CODE` before saving it. A suite should also count as using `RETURN-CODE` when the program has a stop with `RETURNING` or `GIVING`.
+In in-program mode the move is generated only when the suite or the program names `RETURN-CODE`, like the rest of #36. A step test that checks the return code names it in `EXPECT RETURN-CODE`, so it always gets the move. A suite that never names it reads nothing, so nothing can pass silently. A stop with `RETURNING` does not count as naming it, on purpose: `STOP RUN WITH ERROR STATUS` compiles under `-std=cobol85`, which has no `RETURN-CODE` (appendix A.9). For external suites, commit `2e3ec51` counts `GOBACK` or `EXIT PROGRAM` with `RETURNING` or `GIVING` in the sources as use of `RETURN-CODE`. This keeps the value the last case leaves from becoming the exit status of the test binary.
 
 **A stop inside a performed paragraph has other effects that #36 does not change.** In the in-program copy, a `STOP RUN` ends the case, not the process. It sets `CBLT-STOPPED` (design.md, 6.4), and the statements that follow it in the same paragraph are skipped. The paragraph that performed it still runs what comes after its `PERFORM`, so the read loop goes on, and records are written that production would never write. In appendix A.8, after the second record performs the abend paragraph, the copy still processes the third record, and `VERIFY STOP HAPPENED ONCE` counts 2 stops.
 
 For a step test, that means **a capture stops recording at the first stop** (rule 11 of section 4.4), so the output compared with the golden file is the one production would leave. Making a stop end `RUN` outright would fix the counters and `VERIFY STOP` as well, for every suite. design.md (6.4) explains why the copy does not jump out of an active `PERFORM`, and changing that is outside this proposal (section 10).
 
-`RETURN-CODE` is not COBOL 85: under `-std=cobol85` GnuCOBOL rejects it with `'RETURN-CODE' is not defined` (appendix A.3). #36 generates its statements only when the suite or the program uses `RETURN-CODE`, so `tests/dialects/` is unaffected. A suite that checks `RETURN-CODE` with a strict COBOL 85 profile fails to compile, just as a program that used it would. A COBOL 85 program has no return code of its own to check.
+`RETURN-CODE` is not COBOL 85: under `-std=cobol85` GnuCOBOL rejects it with `'RETURN-CODE' is not defined` (appendix A.3). #36 generates its statements only when the suite or the program uses `RETURN-CODE`, so `tests/dialects/` is unaffected. A suite that checks `RETURN-CODE` with a strict COBOL 85 profile fails to compile, just as a program that used it would. A COBOL 85 program can still end with a return code: under `-std=cobol85` GnuCOBOL 3.2 accepts `STOP RUN WITH ERROR STATUS 3`, and the program exits with 3, while `GOBACK RETURNING 3` is a syntax error (appendix A.9). No suite in that dialect can read that code through `RETURN-CODE`. The suite fails to compile if it tries, so nothing passes silently. Only the step mode (section 3.3) would observe it.
 
 Two consequences to state in the reference:
 
@@ -405,7 +406,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 | The `FD` record area used while the file is not open, which every file mock relies on, the existing ones included | Works: the example suites mock files that are never opened | Not verified | **Risk, not verified.** With QSAM the record area may be valid only between `OPEN` and `CLOSE`, in which case filling it in a mock would fail. Possible ways around it: bind the program's own file to `DD DUMMY` and really open it, or use alternative B. Either way, it argues for the step mode on z/OS | Not verified |
 | Reading fixed-length sequential fixtures | Verified, including the silent short record (appendix A.4) | Not verified: RMS attributes of a file uploaded by `scp` | Not verified: `RECFM=FB` | Not verified |
 | Variable-length records on disk | Verified: 2-byte big-endian length plus two zero bytes | Not verified | Not verified | Not verified |
-| `RETURN-CODE` | Verified: a `CALL` sets the caller's `RETURN-CODE` to the callee's, and `STOP RUN` exits with it, modulo 256, under `default`, `ibm` and `mf`; undefined under `cobol85` | Not verified that the dialect has it, nor how it maps to `$STATUS` | Not verified (the register exists; its behavior with Cobalto does not) | Not verified |
+| `RETURN-CODE` | Verified: a `CALL` sets the caller's `RETURN-CODE` to the callee's, and `STOP RUN` exits with it, modulo 256, under `default`, `ibm` and `mf`; undefined under `cobol85`, where `STOP RUN WITH ERROR STATUS 3` still exits with 3 | Not verified that the dialect has it, nor how it maps to `$STATUS` | Not verified (the register exists; its behavior with Cobalto does not) | Not verified |
 | Indexed files | Not tried (BDB in this install) | Not verified | Not verified (VSAM) | Not verified |
 | Code page conversion | Not needed (ASCII) | Not needed (ASCII) | Not verified (`cp037`, `cp1140`) | Not needed |
 | The generated forms in the strict dialects of `tests/dialects/` | Verified for syntax only, on a sketch written by hand: the `SELECT`, `FD`, `READ ... INTO`, `WRITE ... FROM` and comparison loop pass `-fsyntax-only` in all eight dialects (appendix A.7). The generator that will produce them does not exist yet | n/a | n/a | n/a |
@@ -542,8 +543,25 @@ At commit `72f2a21`, which gives back the return code of the first stop after `R
           VERIFY STOP HAPPENED ONCE
 ```
 
-### A.9 `STOP RUN RETURNING`, with #36
+At commit `2e3ec51`, the output is the same.
+
+### A.9 `RETURNING` and `WITH ERROR STATUS`, with #36
 
 The synthetic program `RCRET` ends its main paragraph with `STOP RUN RETURNING 4`. When `WS-MODE` is `B`, it first performs `9999-ABEND`, which does `STOP RUN RETURNING 12`. Compiled on its own with `cobc -x`, it exits with 4.
 
 An in-program suite with two cases does `RUN` and checks `EXPECT RETURN-CODE TO BE NUMERIC 4`, and then `12` with `WS-MODE` set to `B`. With the CLI of #36 at `72f2a21` and the `gnucobol` profile, both fail with `actual [0.000]`. The generated copy saves `RETURN-CODE` into the internal item at each stop, but the `RETURNING` operand is not moved anywhere first.
+
+At commit `2e3ec51` both cases pass. Before saving `RETURN-CODE` into `CBLT-RC-STOP`, the generated copy now does `MOVE 4 TO RETURN-CODE` at the first stop, and `MOVE 12 TO RETURN-CODE` at the second.
+
+A second synthetic program, `RCRET2`, also ends its main paragraph with `STOP RUN RETURNING 4`. When `WS-MODE` is `C`, it first performs `9000-GOBACK`, which does `GOBACK RETURNING 8`. When it is `D`, it performs `9100-ERROR`, which does `STOP RUN WITH ERROR STATUS` with no value. Compiled on its own with `WS-MODE` set to each value, it exits with 8 and with 1. With the CLI of #36 at `2e3ec51`, a suite with one case per mode passes `EXPECT RETURN-CODE TO BE NUMERIC 8` and `EXPECT RETURN-CODE TO BE NUMERIC 1`.
+
+At the same commit, #36's own scenarios pass with `python3 tests/cli/selftest.py RC-RET RC-GOBACK`. Between them they cover:
+
+- `GOBACK GIVING`;
+- `WITH NORMAL STATUS` over a return code of 4;
+- `RETURNING` with a subscripted item;
+- an external suite that never names `RETURN-CODE`, for a program that ends with `GOBACK RETURNING`.
+
+`EXIT PROGRAM RETURNING` and `EXIT PROGRAM GIVING` were not tried.
+
+In the `cobol85` dialect, `cobc -fsyntax-only -std=cobol85` accepts `STOP RUN WITH ERROR STATUS 3`, and the program compiled with `cobc -x -std=cobol85` exits with 3. `GOBACK RETURNING 3` is a syntax error in that dialect.
