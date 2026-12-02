@@ -85,7 +85,7 @@ MOCK FILE file-name FROM [BINARY] 'path' [RECORD n]
 - **Where it goes.** It is valid wherever `MOCK` is: in a `TESTCASE`, or in `BEFORE-EACH` for every case. A `MOCK FILE` declared later in the case, of either form, replaces it for that case, as mocks do today.
 - **Which files.** In phase 1, a sequential file that the program opens `INPUT`. Any other organization or open mode is a new error (section 7).
 - **The path.** It is relative to the project folder, like `sources` in `cblt.json`.
-- **Text or binary.** Without `BINARY`, the fixture is text, and each line is one record. The CLI pads each line with spaces to the record length before the run. With `BINARY`, the file holds raw records of exactly the record length, with no separator, and the CLI uses it byte for byte. That is the form for records with `COMP` or `COMP-3` fields.
+- **Text or binary.** Without `BINARY`, the fixture is text, and each line is one record. Before the run the CLI encodes each line in the profile's `data_encoding` and pads it with spaces to the record length, counting bytes (section 6.6). With `BINARY`, the file holds raw records of exactly the record length, with no separator, and the CLI uses it byte for byte. That is the form for records with `COMP` or `COMP-3` fields.
 - **The record length.** The CLI computes it from the `FD`. `RECORD n` states it when the CLI cannot compute it (section 6.1).
 
 ### 2.2 Output against a golden file
@@ -268,7 +268,7 @@ It is worth reconsidering if the size of the generated code becomes a problem.
 
 - a text line is longer than the record;
 - a `BINARY` file is not a multiple of the record length;
-- a text file has a character the host's code page cannot hold.
+- a text file has a character that the profile's `data_encoding` cannot hold (section 6.6).
 
 These checks cannot be left to the runtime. With GnuCOBOL 3.2 a short fixed record reads with status `00` and the bytes of the previous record in the rest of the area. A line sequential line longer than the record arrives cut with status `06`, and its remainder arrives as the next record, with status `00` (appendix A.4). A program that checks only for `00` and `10` would run on wrong data without a sign.
 
@@ -322,7 +322,7 @@ A profile gains these fields (the names are tentative):
 
 - `data_bind`: how one name is bound;
 - `data_dir`: where converted files go;
-- `data_encoding`: the host's code page;
+- `data_encoding`: the code page of the program's data on that host, `ascii` when the profile does not say (section 6.6);
 - `binary_size`: the sizes of `BINARY` items, for the record length.
 
 | Profile | Binding | Status |
@@ -388,6 +388,19 @@ What this install of GnuCOBOL uses for indexed files is BDB (`cobc --info`). Tha
 
 A `BINARY` fixture with `COMP-3` fields made for an ASCII host is not valid on an EBCDIC one. A fixture written as values per field, encoded by the CLI from each `PICTURE` and usage for the host of the profile, would be portable. It needs an encoder for every usage that the layout calculator knows. It is listed here as the way to portable binary data, not as part of the first phases.
 
+### 6.6 Characters and code pages (phase 1)
+
+A fixed record is measured in bytes, and a text file in a repository is UTF-8. `MUÑOZ` takes 6 bytes in UTF-8 and 5 in Latin-1, CP1252 or EBCDIC. If the CLI copied the bytes of a fixture as they are, every field after the `Ñ` would shift by one byte without a word. So a text file goes through the profile's `data_encoding`:
+
+- **Fixtures.** The CLI reads each line as UTF-8, encodes it in `data_encoding`, and pads it with the encoded space to the record length, counting bytes. A character that the code page cannot hold, or a line that is longer than the record once encoded, is `E410`.
+- **Golden files.** They are encoded the same way before the run. After the run, the CLI decodes the capture with the same code page, for the diff and for `--update-golden`, which writes UTF-8.
+- **The default is `ascii`.** A profile that does not declare its code page accepts only ASCII text, so a project whose data has an `Ñ` gets an error that names the setting, never a shifted field.
+- **Which code pages.** Any single-byte code page in Python's standard library, and `utf-8`. On Python 3.12 that includes `latin-1`, `cp1252` and `cp850`, and the EBCDIC code pages `cp037`, `cp500`, `cp1140` and `cp273`. It does not include `cp284` (EBCDIC for Spain and Latin America), `cp1145` or `cp1047`. Those would need a table of 256 entries of our own, checked against the real code page, which is not in phase 1.
+- **With `utf-8`.** A field boundary can fall inside a character. The comparison is still byte for byte, so the verdict is right, but the diff shows a replacement character at the cut.
+- **`BINARY` files** are never converted.
+
+The same setting should also decide how the CLI shows the actual values that the `A` records carry. Today it decodes the results file as Latin-1, whatever the data. A program whose UTF-8 source moves `MUÑOZ` to a field reads `MUÃOZ` in the console, with an invisible control byte after the `Ã` (appendix A.10). That is a defect of its own, independent of this feature.
+
 ## 7. New messages
 
 These are tentative codes. Each would get a scenario in `tests/cli/selftest.py` and a line in the "Output" section of the reference.
@@ -396,7 +409,7 @@ These are tentative codes. Each would get a scenario in `tests/cli/selftest.py` 
 |---|---|
 | `E408` | A fixture or golden file does not exist or cannot be read (with `--update-golden`, a missing golden file is created instead) |
 | `E409` | The record length of the file cannot be computed from its `FD`: add `RECORD n` |
-| `E410` | A data file does not fit the record: a line longer than the record, a size that is not a multiple of it, a character the host's code page cannot hold. With the file and the line |
+| `E410` | A data file does not fit the record: a line longer than the record, a size that is not a multiple of it, a character that the profile's `data_encoding` cannot hold. With the file and the line |
 | `E411` | `FROM`, `MATCH` or `EMPTY` on an organization or open mode the current phase does not support |
 | `W309` | `--update-golden` rewrote a golden file (one per file) |
 | `W310` | An `EXPECT FILE` failed and its capture is not on this machine: only the first difference is shown |
@@ -414,7 +427,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 | Variable-length records on disk | Verified: 2-byte big-endian length plus two zero bytes | Not verified | Not verified | Not verified |
 | `RETURN-CODE` | Verified: a `CALL` sets the caller's `RETURN-CODE` to the callee's, and `STOP RUN` exits with it, modulo 256, under `default`, `ibm` and `mf`; undefined under `cobol85`, where `STOP RUN WITH ERROR STATUS 3` still exits with 3 | Not verified that the dialect has it, nor how it maps to `$STATUS` | Not verified (the register exists; its behavior with Cobalto does not) | Not verified |
 | Indexed files | Not tried (BDB in this install) | Not verified | Not verified (VSAM) | Not verified |
-| Code page conversion | Not needed (ASCII) | Not needed (ASCII) | Not verified (`cp037`, `cp1140`) | Not needed |
+| Code page conversion (section 6.6) | Not built. Phase 1 would verify `ascii`, `latin-1`, `cp1252` and `utf-8` | Not verified | Not verified (`cp037`, `cp500`, `cp1140` and `cp273` are in the standard library; `cp284` and `cp1145` are not) | Not verified |
 | The generated forms in the strict dialects of `tests/dialects/` | Verified for syntax only, on a sketch written by hand: the `SELECT`, `FD`, `READ ... INTO`, `WRITE ... FROM` and comparison loop pass `-fsyntax-only` in all eight dialects (appendix A.7). The generator that will produce them does not exist yet | n/a | n/a | n/a |
 
 ## 9. Phases
@@ -422,7 +435,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 1. **Phase 1, local GnuCOBOL and `remote-sim`.**
    - In the DSL: `MOCK FILE ... FROM`, `EXPECT FILE ... TO MATCH` and `EXPECT FILE ... TO BE EMPTY`.
    - In the generated copy: the `SELECT`s, `FD`s, captures and comparison, the open-state tracking, and captures that stop at the first stop.
-   - In the CLI: the layout calculator, the check and conversion of data files, the bindings through `DD_`, the field diff, `--update-golden`, and the messages of section 7.
+   - In the CLI: the layout calculator, the check and conversion of data files through `data_encoding`, the bindings through `DD_`, the field diff, `--update-golden`, and the messages of section 7.
    - Tests: unit tests per module, scenarios per code, the dialect check on a copy with generated files, and an interface case of `LOANBTCH.cblt` rewritten with a fixture and golden files. A `CHANGELOG.md` entry.
 2. **Phase 2.** Variable-length records. Staging and binding of data files on OpenVMS, verified on a real host. Bringing captures back from remote hosts for the diff.
 3. **Phase 3.** Indexed and relative files, and files updated in place, through alternative B. Typed fixtures.
@@ -432,7 +445,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 
 1. **Syntax.** Decided: `EXPECT FILE f TO MATCH 'g'`, not `VERIFY FILE`, plus `EXPECT FILE f TO BE EMPTY`, with `IGNORING` left for later (section 2.2).
 2. **Placement.** Decided: `EXPECT FILE` goes only in a `TESTCASE`, not in `AFTER-EACH`, in phase 1. A default that a case can replace is noted as the design to start from if it is ever needed (section 2.2).
-3. **Characters.** Should text fixtures be limited to ASCII in phase 1?
+3. **Characters.** Decided: not limited to ASCII. Text files go through the profile's `data_encoding`, which is `ascii` when the profile does not say (section 6.6).
 4. **Diff size.** How many differing records should the console show (we suggest 3), and how many should `results.json` keep (we suggest 100)?
 5. **Remote updates.** Should `--update-golden` work with remote profiles once captures can be brought back?
 6. **Which `WRITE` wrote a record.** Should each captured record keep the `WRITE` that wrote it, so the diff names one layout instead of every candidate?
@@ -570,3 +583,10 @@ At the same commit, #36's own scenarios pass with `python3 tests/cli/selftest.py
 `EXIT PROGRAM RETURNING` and `EXIT PROGRAM GIVING` were not tried.
 
 In the `cobol85` dialect, `cobc -fsyntax-only -std=cobol85` accepts `STOP RUN WITH ERROR STATUS 3`, and the program compiled with `cobc -x -std=cobol85` exits with 3. `GOBACK RETURNING 3` is a syntax error in that dialect.
+
+### A.10 A name with `Ñ`, today
+
+The synthetic program `ENCNAME`, saved as UTF-8, does `MOVE "MUÑOZ" TO WS-NAME` with `WS-NAME PIC X(10)`. An in-program suite, also UTF-8, runs it twice, with the CLI of `main` after #36 and #42 and the `gnucobol` profile:
+
+- `EXPECT WS-NAME TO BE 'MUÑOZ'` passes: the suite and the program carry the same bytes.
+- `EXPECT WS-NAME TO BE 'MUNOZ'` fails, and the console shows `actual [MUÃOZ]`. The results file holds the bytes `4D 55 C3 91 4F 5A`, the UTF-8 of `MUÑOZ`, and the CLI decodes them as Latin-1: `C3` becomes `Ã` and `91` a control character.
