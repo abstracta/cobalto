@@ -96,7 +96,7 @@ EXPECT FILE file-name TO BE EMPTY
 ```
 
 - **Why `EXPECT`.** In the DSL, `EXPECT` checks a state, such as the value of a field or `RETURN-CODE` after `RUN`, and `VERIFY` counts events (`VERIFY READ f HAPPENED n TIMES`). An output file is what the step leaves behind, like its return code, so both are checked with `EXPECT`. The number of `WRITE`s stays with `VERIFY WRITE`.
-- **Capture.** When a test case has an `EXPECT FILE f`, the file `f` is captured for the whole case, from its first statement, even though the `EXPECT` comes after `RUN`. Its `OPEN`, `WRITE` and `CLOSE` go to a capture file instead of the file the program names. If a `MOCK FILE f` with `ON WRITE` is also active, its block still runs after the record is captured. `LOANBTCH.cblt` keeps working unchanged: its `BEFORE-EACH` captures into `WS-DEBIT-CAP`. Since a statement after `RUN` changes how the case runs from its start, `-v` lists the files each case captures.
+- **Capture.** When a test case has an `EXPECT FILE f`, the file `f` is captured for the whole case, from its first statement, even though the `EXPECT` comes after `RUN`. Its `OPEN`, `WRITE` and `CLOSE` go to a capture file instead of the file the program names. Each captured record starts with 5 digits that number the `WRITE` statement that wrote it, then the record as the program wrote it (section 4.5). The capture is internal: the golden file never holds the prefix. If a `MOCK FILE f` with `ON WRITE` is also active, its block still runs after the record is captured. `LOANBTCH.cblt` keeps working unchanged: its `BEFORE-EACH` captures into `WS-DEBIT-CAP`. Since a statement after `RUN` changes how the case runs from its start, `-v` lists the files each case captures.
 - **`TO BE EMPTY`.** It passes when the capture has no records, which is also the case of a file the program never opened (rule 5 of section 4.4). It saves an empty golden file for the usual reject or error file of a step. When it fails, it says how many records were captured, and the diff of section 4.5 shows the first ones. `--update-golden` does not change it: there is no golden file to write, and the suite is not rewritten, so it stays a failure for a person to look at.
 - **Fields that change on every run (not in phase 1).** A golden file only works when the output is the same from one run to the next. `MOCK CLOCK`, `MOCK CALL` and `MOCK SQL` fix most of what changes, but a field whose value the suite does not control would make the comparison fail every time. A later clause, `IGNORING item ...`, would leave out the columns of the named layout fields. It names fields rather than columns, so it keeps working when a layout changes. The verb `MATCH` leaves room for it.
 - **Where it goes.** Only in a `TESTCASE`, like every `EXPECT` today: the parser rejects `EXPECT` and `VERIFY` outside a case. In `AFTER-EACH`, a case that expects the opposite could not turn the check off, the file would be captured in every case, and a reader of a case would not see all it checks. If suites ever need a check for every case, the design to start from is a default that a case's own `EXPECT FILE` on the same file replaces, as a case's `MOCK` replaces the one in `BEFORE-EACH`.
@@ -228,7 +228,7 @@ Each `EXPECT FILE` expands, in the test case paragraph of the copy, to code that
 
 1. Close the capture if the program left it open. The copy tracks the open state of every generated file.
 2. Open the capture and the golden file for input.
-3. Read both in step and compare each pair of records over the full record length.
+3. Read both in step and compare each pair of records over the full record length, skipping the 5-digit prefix of the captured record.
 4. Count the records on each side and the records that differ.
 5. Keep the number of the first differing record and the first differing column.
 6. Record one assert through the existing assert programs. When it fails, `CBLT-EXP` and `CBLT-ACT` hold a 60-byte window of the golden record and of the actual one, starting a few columns before the difference.
@@ -266,7 +266,7 @@ It is worth reconsidering if the size of the generated code becomes a problem.
 ### 4.4 Comparison rules
 
 1. **One assert per `EXPECT FILE`**, whether it passes or fails.
-2. **Records are compared over the full record length, byte for byte.** A text golden file is padded with spaces to that length before the run, so its trailing spaces do not count. In a `BINARY` golden file every byte counts.
+2. **Records are compared over the full record length, byte for byte**, without the prefix that numbers the `WRITE` in the capture. A text golden file is padded with spaces to that length before the run, so its trailing spaces do not count. In a `BINARY` golden file every byte counts.
 3. **Records are compared in order.** A record missing on either side is a difference, and the assert says how many records each side had. The verdict is positional, which is right for a verdict, since any difference fails. The assert reports the first position where the files differ, and the diff of section 4.5 aligns the files to say what changed.
 4. **A file the program left open** is closed before the comparison.
 5. **A file the program never opened in the case** compares as a file of zero records: captures are emptied at the start of every case. `VERIFY OPEN f HAPPENED ONCE` checks that it was opened.
@@ -300,12 +300,19 @@ With the example of the summary and the trailer corrected by hand to `00002`, th
           #1 EQUALS: expected [CONTROL 00002       19854.42] actual [CONTROL 00003       19854.42]
           EXPECT FILE DEBIT-FILE TO MATCH 'tests/data/debits-2026-03.txt'
           4 records expected, 4 actual: 1 changed, 0 missing, 0 extra
-            record 4, columns 9-13: WS-T-COUNT in WS-TRAILER  expected [00002] actual [00003]
+            record 4, columns 9-13: WS-T-COUNT in WS-TRAILER (WRITE at src/LOANBTCH.cbl:161)  expected [00002] actual [00003]
 ```
 
 When the capture is not available, the console says the detail is missing (a new warning code) and shows what the `A` record carries. The verdict is the same either way.
 
-The fields come from the layouts of section 2.2, as the parser sees them, so a record described in a copybook arrives with `COPY ... REPLACING` already expanded. `LAYOUT` can also name an `01` that the suite brings in with `COPY` in its own `WORKING-STORAGE`, which covers a layout the program does not declare. Record *r* of a text golden file is line *r* of that file, so the report points at the line to open. A file such as `DEBIT-FILE` holds three kinds of record (header, detail, trailer), and the CLI cannot tell which layout wrote a given record. It names the field in each candidate layout that covers the column, and `LAYOUT` narrows the list. Knowing exactly which `WRITE` wrote each record would mean writing that site to a second file next to the capture. That is an open question (section 10).
+The fields come from the layouts of section 2.2, as the parser sees them, so a record described in a copybook arrives with `COPY ... REPLACING` already expanded. `LAYOUT` can also name an `01` that the suite brings in with `COPY` in its own `WORKING-STORAGE`, which covers a layout the program does not declare. Record *r* of a text golden file is line *r* of that file, so the report points at the line to open. A file such as `DEBIT-FILE` holds three kinds of record (header, detail, trailer). The prefix of each captured record says which `WRITE` wrote it:
+
+- **The generator numbers the `WRITE` statements on each captured file.** It already finds them, since it rewrites them for the capture, and it already maps every generated line back to the program's source, copybooks included. A program with more `WRITE` statements on one file than 5 digits can number is an error at generation, never a wrong layout.
+- **The layout follows from the `WRITE`.** With `WRITE r FROM item`, it is `item`, as `WS-TRAILER` for the trailer of `LOANBTCH`. With a plain `WRITE r`, it is the `01` records of the `FD`, and `LAYOUT` can narrow them.
+- **A record that is missing or extra names its `WRITE` too.** For an extra record, the diff says which statement wrote it, with its file and line, which is often where a defect in a batch program is.
+- **The prefix is display digits in the host's code page**, so on a remote host the CLI decodes it with `data_encoding` like the rest of the capture.
+
+The prefix lives only in the capture, which the CLI reads and never shows as it is. `--update-golden` writes the records without it. Without the capture on this machine, only the first difference is shown, as before, and the `A` record has no room for the site.
 
 **In `results.json`**, an assert that comes from an `EXPECT FILE` gains a `file_compare` object:
 
@@ -313,7 +320,7 @@ The fields come from the layouts of section 2.2, as the parser sees them, so a r
 - `records_expected` and `records_actual`;
 - `changed`, `missing` and `extra`, the counts of the aligned diff, or `differing_records` when the diff is positional;
 - `first`, with the record and the column of the first difference;
-- `diffs`, up to 100 entries, each with its kind (`changed`, `missing` or `extra`), its record number in the golden file and in the capture, and, for a changed record, its fields, their columns and their expected and actual values;
+- `diffs`, up to 100 entries, each with its kind (`changed`, `missing` or `extra`), its record number in the golden file and in the capture, the `write` that wrote the captured record, with its file and line, and, for a changed record, its fields, their columns and their expected and actual values;
 - `truncated`: true when there were more differences than `diffs` holds;
 - `aligned`: false when the CLI fell back to the positional diff;
 - `detail`: `full`, or `first-difference` when the capture was not available.
@@ -332,7 +339,7 @@ Every generated data file gets a logical name `CBLTnnnn`, numbered across the ru
                FILE STATUS IS CBLT-D0001-ST.
 ```
 
-The `FD` declares one record of the computed length, for example `01 CBLT-D0001-REC PIC X(47).`
+The `FD` declares one record of the computed length, for example `01 CBLT-D0001-REC PIC X(47).`, or five bytes longer for a capture, for the number of the `WRITE`.
 
 Why these choices:
 
@@ -458,7 +465,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 
 1. **Phase 1, local GnuCOBOL and `remote-sim`.**
    - In the DSL: `MOCK FILE ... FROM`, `EXPECT FILE ... TO MATCH` and `EXPECT FILE ... TO BE EMPTY`.
-   - In the generated copy: the `SELECT`s, `FD`s, captures and comparison, the open-state tracking, and captures that stop at the first stop.
+   - In the generated copy: the `SELECT`s, `FD`s, captures with the number of the `WRITE` in each record, the comparison, the open-state tracking, and captures that stop at the first stop.
    - In the CLI: the layout calculator, the check and conversion of data files through `data_encoding`, the bindings through `DD_`, the field diff, `--update-golden`, and the messages of section 7.
    - Tests: unit tests per module, scenarios per code, the dialect check on a copy with generated files, and an interface case of `LOANBTCH.cblt` rewritten with a fixture and golden files. A `CHANGELOG.md` entry.
 2. **Phase 2.** Variable-length records. Staging and binding of data files on OpenVMS, verified on a real host. Bringing captures back from remote hosts for the diff and for `--update-golden`, also on the manual path. The `{profile}` placeholder in paths.
@@ -472,7 +479,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 3. **Characters.** Decided: not limited to ASCII. Text files go through the profile's `data_encoding`, which is `ascii` when the profile does not say (section 6.6).
 4. **Diff size.** Decided: the console shows 3 differences, `-v` and `results.json` up to 100, and the output says when there were more. The CLI aligns the files before it lists them, and falls back to a positional diff, saying so, above a limit (section 4.5).
 5. **Remote updates.** Decided: yes, in phase 2, for text and `BINARY` golden files, also on the manual path, with a `{profile}` placeholder in paths for data that depends on the host (sections 2.4 and 2.5).
-6. **Which `WRITE` wrote a record.** Should each captured record keep the `WRITE` that wrote it, so the diff names one layout instead of every candidate?
+6. **Which `WRITE` wrote a record.** Decided: in phase 1, each captured record starts with 5 digits that number its `WRITE`, so the diff names one layout and the statement, with its file and line (section 4.5).
 7. **Limits.** Is 9,999 data files per run enough, or should the names use letters too?
 8. **Naming a file by its DD or `ASSIGN` name.** Should `MOCK FILE` and `EXPECT FILE` also accept the `ASSIGN` target (`'LOANIN'`) next to the `SELECT` name, for people who know the job better than the program?
 9. **A stop that ends `RUN`.** After a `STOP RUN` in a performed paragraph, the copy keeps running the caller (appendix A.8). #36 gives back the return code of the first stop, and this proposal makes captures stop there, but the counters and `VERIFY STOP` still see what ran after it. Is it worth an issue of its own to make a stop end `RUN` for every suite, given the reasons design.md (6.4) gives for the guard per paragraph?
