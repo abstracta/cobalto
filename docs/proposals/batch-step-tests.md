@@ -331,7 +331,7 @@ In `junit.xml` it gains the properties `cobalto.file`, `cobalto.record` and `cob
 
 ### 5.1 Logical names
 
-Every generated data file gets a logical name `CBLTnnnn`, numbered across the run. A fixture or a golden file used by several statements gets one name per distinct path; each capture gets its own. The generated `SELECT` uses that name as a literal, in the same form the driver already uses for the results file:
+Every generated data file gets a logical name `CBLTnnnn`, numbered across the run. A fixture or a golden file used by several statements gets one name per distinct path. Each `EXPECT FILE` of each test case gets a capture of its own, since the diff after the run (section 4.5) reads the capture of every comparison that failed, and a capture shared by the cases of a suite would only hold the last one. The generated `SELECT` uses that name as a literal, in the same form the driver already uses for the results file:
 
 ```cobol
            SELECT CBLT-D0001 ASSIGN TO "CBLT0001"
@@ -345,7 +345,10 @@ Why these choices:
 
 - **Eight characters** is what a z/OS DD name allows. The same name also works as an OpenVMS logical name and through GnuCOBOL's `DD_` mapping (verified, appendix A.1). It also keeps long paths out of the generated source: the writer of generated COBOL has no continuation of literals, and a path past column 72 would not fit.
 - **`ORGANIZATION IS SEQUENTIAL`, with fixed records, on every host.** `LINE SEQUENTIAL` is an extension, which design.md (3.3) already leaves to the profile. It is also not safe for binary data: a byte `x'0A'` inside a `COMP-3` field would split the record. Text fixtures and golden files are converted to fixed records by the CLI before the run, and captures are converted back to lines for the diff and for `--update-golden`.
-- **The numbering covers the whole run**, since every suite runs in one process: up to 9,999 data files per run.
+- **The numbering covers the whole run**, since every suite runs in one process: up to 9,999 data files per run. A run that needs more stops before anything runs, with `E412`, which names the count and the limit, and the suites are split with `--filter`. The limit is a parameter of the message, so a profile can later declare a lower one without a new code.
+- **Bindings use paths relative to the project folder**, where the run step runs. 9,999 bindings such as `DD_CBLT0001=build/data/CBLT0001.dat` take about 360 KB of environment. macOS caps the arguments and the environment of a new process at 1 MB together (`getconf ARG_MAX` gives 1,048,576 on the machine of appendix A), and absolute paths in a long project path could come near it.
+- **On z/OS the limit is lower, and not ours.** Each DD statement takes room in the step's task I/O table (TIOT). The figure usually given is 3,273 DD statements with the largest TIOT, and fewer with smaller ones. That comes from Broadcom's documentation and from forum posts, not from IBM's JCL reference, and it is not verified. A z/OS profile would declare its own limit, and dynamic allocation is the way around it (`DYNAMNBR` on the `EXEC` statement, or an allocation from an environment variable at `OPEN`, if Enterprise COBOL allows it). None of this is verified.
+- **If the limit is ever reached in practice**, one capture file for the whole run, to which a failed comparison copies its records with the number of the comparison, would let the captures of a suite share one name. It would also make the generated code more complex, so it waits for a project that needs it.
 
 ### 5.2 Per profile
 
@@ -442,6 +445,7 @@ These are tentative codes. Each would get a scenario in `tests/cli/selftest.py` 
 | `E409` | The record length of the file cannot be computed from its `FD`: add `RECORD n` |
 | `E410` | A data file does not fit the record: a line longer than the record, a size that is not a multiple of it, a character that the profile's `data_encoding` cannot hold. With the file and the line |
 | `E411` | `FROM`, `MATCH` or `EMPTY` on an organization or open mode the current phase does not support |
+| `E412` | A run needs more data files than the limit: `a run needs {n} data files and the limit is {max}`. Split it with `--filter` |
 | `W309` | `--update-golden` rewrote a golden file (one per file) |
 | `W310` | An `EXPECT FILE` failed and its capture is not on this machine: only the first difference is shown |
 
@@ -480,7 +484,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 4. **Diff size.** Decided: the console shows 3 differences, `-v` and `results.json` up to 100, and the output says when there were more. The CLI aligns the files before it lists them, and falls back to a positional diff, saying so, above a limit (section 4.5).
 5. **Remote updates.** Decided: yes, in phase 2, for text and `BINARY` golden files, also on the manual path, with a `{profile}` placeholder in paths for data that depends on the host (sections 2.4 and 2.5).
 6. **Which `WRITE` wrote a record.** Decided: in phase 1, each captured record starts with 5 digits that number its `WRITE`, so the diff names one layout and the statement, with its file and line (section 4.5).
-7. **Limits.** Is 9,999 data files per run enough, or should the names use letters too?
+7. **Limits.** Decided: 9,999 data files per run, no letters. A run over the limit stops with `E412` before it starts, with the limit as a parameter so a z/OS profile can lower it later, and bindings use relative paths (section 5.1).
 8. **Naming a file by its DD or `ASSIGN` name.** Should `MOCK FILE` and `EXPECT FILE` also accept the `ASSIGN` target (`'LOANIN'`) next to the `SELECT` name, for people who know the job better than the program?
 9. **A stop that ends `RUN`.** After a `STOP RUN` in a performed paragraph, the copy keeps running the caller (appendix A.8). #36 gives back the return code of the first stop, and this proposal makes captures stop there, but the counters and `VERIFY STOP` still see what ran after it. Is it worth an issue of its own to make a stop end `RUN` for every suite, given the reasons design.md (6.4) gives for the guard per paragraph?
 
