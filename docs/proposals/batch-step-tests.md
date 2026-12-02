@@ -2,7 +2,7 @@
 
 **Status:** a proposal for discussion. Nothing in this document is implemented.
 **Scope:** the DSL, the generated COBOL, the CLI and the profiles. Nothing changes in the COBOL core (`src/cobalto/lib/`).
-**Depends on:** [abstracta/cobalto#35](https://github.com/abstracta/cobalto/issues/35), which makes `RETURN-CODE` checkable.
+**Depends on:** [abstracta/cobalto#36](https://github.com/abstracta/cobalto/pull/36), which fixes [abstracta/cobalto#35](https://github.com/abstracta/cobalto/issues/35) and makes `RETURN-CODE` checkable.
 
 A batch program runs in production as one step of a job. It reads input files, writes output files and ends with a return code. The job (`COND`, `IF RC` in JCL) or the scheduler then evaluates that code. This proposal adds a test case with that shape:
 
@@ -20,7 +20,7 @@ What we recommend:
 2. **Compare in generated COBOL** inside the in-program copy, with one assert per comparison, through the existing results protocol. The CLI checks fixtures and golden files before the run. When the captured output is on this machine, it also adds a diff by record and field after the run (section 4). Nothing in `src/cobalto/lib/` changes, and the results file gets no new record type.
 3. **Bind every generated data file through a logical name** of at most eight characters (`CBLT0001`), and let the profile decide what that name points to: an environment variable `DD_CBLT0001` with GnuCOBOL, a `DEFINE` in the DCL run script on OpenVMS, a DD statement in JCL on z/OS (section 5).
 4. **Start with sequential files and fixed-length records.** Variable-length records, indexed and relative files, files updated in place, and remote hosts come in later phases. Each phase has its open points listed here (sections 6 and 9).
-5. **Check the return code as the value at the first stop of the case**, in a new control item `CBLT-STOP-RC`, once #35 is fixed (section 2.3).
+5. **Check the return code as the value at the first stop of the case.** With #36, `EXPECT RETURN-CODE` gives the step's return code when the program stops in its main flow. When it stops inside a paragraph it reached with `PERFORM`, the copy keeps running and can change `RETURN-CODE` afterwards. A new control item, `CBLT-STOP-RC`, keeps the value at the first stop, and captures stop recording there too (section 2.3).
 6. **Defer a step mode** that runs the unmodified program as a process of its own. It is the only way to see the return code as the operating system reports it, and to exercise the job's own file bindings. It pays off most on z/OS, which has no profile yet (section 3.3).
 
 ### What a test looks like
@@ -65,7 +65,7 @@ The test cases of `LOANBTCH.cblt` show three limits of what exists today.
 
 - **Input data is code.** Each record is a `WHEN` of an `EVALUATE CBLT-READ-COUNT` with one `MOVE` per field. That is fine for the five or six records that exercise one branch. It does not scale to the few hundred records of a realistic run, and it cannot reuse a sample file that a team already has.
 - **Output is checked by fragments.** The case captures written records into a table it declares itself and checks parts of them with `CONTAIN`. A record that should not be there, a missing one, or a change in a column nobody checked goes unnoticed.
-- **The return code cannot be checked reliably.** Issue #35 explains why: every assert is a `CALL`, and a `CALL` resets `RETURN-CODE`.
+- **The return code cannot be checked reliably.** Issue #35 explains why: every assert is a `CALL`, and a `CALL` resets `RETURN-CODE`. Pull request #36 fixes it; section 2.3 covers what is left for a step test.
 
 What a batch step test needs: name the input files and where their content comes from, run the program from its entry, compare every output file with its expected content, and check the return code. The data lives in files next to the suite, in a form that can be reviewed in a diff.
 
@@ -100,14 +100,26 @@ EXPECT FILE file-name TO MATCH [BINARY] 'path' [RECORD n] [LAYOUT item ...]
 
 ### 2.3 Return code
 
-#35 covers keeping `RETURN-CODE` intact across the `CALL`s that Cobalto adds. A step test needs one more thing: **the value at the stop**. In the in-program copy, a `STOP RUN` ends the case, not the process. It sets `CBLT-STOPPED` (design.md, 6.4), and the statements that follow it in the same paragraph are skipped. The paragraph that performed it still runs what comes after its `PERFORM`, so code the program never reaches in production can change `RETURN-CODE` before the case reads it.
+Pull request #36, which fixes #35, keeps `RETURN-CODE` intact across the `CALL`s that Cobalto adds. It also sets it to zero at the start of each test case and before the suite returns to the driver. With it, `EXPECT RETURN-CODE TO BE NUMERIC 8` after `RUN` reads the step's return code, provided nothing runs after the program's first stop.
+
+That condition does not hold for a common batch pattern. An error deep in the processing performs an abend paragraph that sets the return code and does `STOP RUN`. In the in-program copy, a `STOP RUN` ends the case, not the process. It sets `CBLT-STOPPED` (design.md, 6.4), and the statements that follow it in the same paragraph are skipped. The paragraph that performed it still runs what comes after its `PERFORM`: the read loop goes on, the next `CALL` resets `RETURN-CODE`, and records are written that production would never write.
+
+We ran this against #36 (commit `82745f4`, appendix A.8). A synthetic batch reads three records, and the second one makes it perform `9999-ABEND`, which does `MOVE 16 TO RETURN-CODE` and `STOP RUN`. After `RUN`:
+
+- `EXPECT RETURN-CODE TO BE NUMERIC 16` reads 0, because the copy processed the third record and its `CALL` reset the register;
+- the record counter reads 3 instead of 2;
+- `VERIFY STOP HAPPENED ONCE` counts 2 stops.
+
+A step test therefore needs **the value at the first stop**, and the output as it stood at that stop.
 
 We propose a new control item, `CBLT-STOP-RC` (`PIC S9(9)`), set to zero by `CBLT-RESET`. At the first stop of the case (`STOP RUN`, `GOBACK` or `EXIT PROGRAM` of the original flow), the copy moves into it the value the program ends with:
 
 - the operand of `RETURNING` or `GIVING`, when the stop statement has one;
 - `RETURN-CODE` otherwise.
 
-The suite checks it with the `EXPECT` forms that already exist: `EXPECT CBLT-STOP-RC TO BE NUMERIC 8`, or `TO BE LESS THAN 5` for a step that a `COND=(4,LT)` lets through. No new syntax is needed.
+The suite checks it with the `EXPECT` forms that already exist: `EXPECT CBLT-STOP-RC TO BE NUMERIC 8`, or `TO BE LESS THAN 5` for a step that a `COND=(4,LT)` lets through. No new syntax is needed. For a program that only stops in its main flow, `EXPECT RETURN-CODE` with #36 gives the same value.
+
+For the same reason, **a capture stops recording at the first stop** (rule 11 of section 4.4). Making a stop end `RUN` outright would fix both for every suite, not only for step tests. design.md (6.4) explains why the copy does not jump out of an active `PERFORM`, and changing that is outside this proposal.
 
 `RETURN-CODE` is not COBOL 85. Under `-std=cobol85` GnuCOBOL rejects it (`'RETURN-CODE' is not defined`, appendix A.3). So the `MOVE RETURN-CODE` is generated only when the suite references `CBLT-STOP-RC`. The item itself is plain COBOL 85, and `tests/dialects/` keeps passing for every suite that does not ask for it.
 
@@ -246,6 +258,7 @@ It is worth reconsidering if the size of the generated code becomes a problem.
 8. **The program's declaratives also see the generated files.** A `USE AFTER STANDARD ERROR PROCEDURE ON INPUT` (or `OUTPUT`) applies to them, since it names an open mode and not a file. The error still reaches the assert through the generated file's own `FILE STATUS`, but the program's procedure runs first. The reference has to say so.
 9. **Counters.** The comparison counts records in `PIC 9(9)`. The control items that exist today, `CBLT-HIT`, `CBLT-READ-COUNT` and `CBLT-WRITE-COUNT`, are `PIC 9(5)`, and they wrap silently: with GnuCOBOL 3.2, `ADD 1` to `99999` gives `00000` (appendix A.6). A `VERIFY READ` on a file of more than 99,999 records would then be wrong without a word. They are generated items, not part of the core, so phase 1 widens them to `PIC 9(9)`.
 10. **`--update-golden`** never changes the outcome of the run that wrote the files.
+11. **A capture stops at the program's first stop.** A record written after the first `STOP RUN`, `GOBACK` or `EXIT PROGRAM` of the case is not captured, since production would never write it (section 2.3). `VERIFY WRITE` still counts every `WRITE` the copy executed.
 
 ### 4.5 What the CLI adds
 
@@ -408,7 +421,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 
 1. **Phase 1, local GnuCOBOL and `remote-sim`.**
    - In the DSL: `MOCK FILE ... FROM` and `EXPECT FILE ... TO MATCH`.
-   - In the generated copy: the `SELECT`s, `FD`s, captures and comparison, the open-state tracking, `CBLT-STOP-RC` once #35 is fixed, and the counters widened to `PIC 9(9)`.
+   - In the generated copy: the `SELECT`s, `FD`s, captures and comparison, the open-state tracking, `CBLT-STOP-RC` on top of #36, captures that stop at the first stop, and the counters widened to `PIC 9(9)`.
    - In the CLI: the layout calculator, the check and conversion of data files, the bindings through `DD_`, the field diff, `--update-golden`, and the messages of section 7.
    - Tests: unit tests per module, scenarios per code, the dialect check on a copy with generated files, and an interface case of `LOANBTCH.cblt` rewritten with a fixture and golden files. A `CHANGELOG.md` entry.
 2. **Phase 2.** Variable-length records. Staging and binding of data files on OpenVMS, verified on a real host. Bringing captures back from remote hosts for the diff.
@@ -426,6 +439,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 7. **Limits.** Is 9,999 data files per run enough, or should the names use letters too?
 8. **Naming a file by its DD or `ASSIGN` name.** Should `MOCK FILE` and `EXPECT FILE` also accept the `ASSIGN` target (`'LOANIN'`) next to the `SELECT` name, for people who know the job better than the program?
 9. **Counters.** Should widening the `PIC 9(5)` counters go first, in a pull request of its own? The silent wrap affects `VERIFY` today, without this feature.
+10. **A stop that ends `RUN`.** After a `STOP RUN` in a performed paragraph, the copy keeps running the caller (appendix A.8). This proposal works around it for step tests with `CBLT-STOP-RC` and captures that stop at the first stop. Is it worth an issue of its own to make a stop end `RUN` for every suite, given the reasons design.md (6.4) gives for the guard per paragraph?
 
 ## Appendix A. Experiments
 
@@ -506,3 +520,19 @@ A program written by hand with what phase 1 would generate:
 - the comparison loop: two `READ`s in step, a record comparison, a `PERFORM VARYING` over reference-modified bytes to find the column, and a `STRING` into the description.
 
 `cobc -fsyntax-only -std=D` reports no error and no warning for each of `default`, `cobol85`, `cobol2002`, `cobol2014`, `ibm-strict`, `mf-strict`, `acu-strict` and `rm-strict`, the eight dialects of `tests/dialects/`. This checks syntax only. The program was not run, and the code a generator will emit may differ in detail.
+
+### A.8 A stop inside a performed paragraph, with #36
+
+This experiment ran with the CLI of pull request #36 (commit `82745f4`) and the `gnucobol` profile. The synthetic program `RCBATCH` reads `IN-FILE` in a loop and performs `2000-RECORD` for each record. That paragraph adds 1 to `WS-COUNT`, performs `9999-ABEND` when the record starts with `BAD`, and then calls `RCSUBP`, which only does `EXIT PROGRAM`. `9999-ABEND` does `MOVE 16 TO RETURN-CODE` and `STOP RUN`.
+
+The in-program case mocks `IN-FILE` with three records, the second one bad, and then does `RUN`. In production the step would end with 16 after two records. The case reports:
+
+```
+    FAIL  a bad second record ends the step with 16  (3 of 3 asserts)  · internal
+          #1 EQNUM: expected [16.000] actual [0.000]
+          EXPECT RETURN-CODE TO BE NUMERIC 16
+          #2 EQNUM: expected [2.000] actual [3.000]
+          EXPECT WS-COUNT TO BE NUMERIC 2
+          #3 EQNUM: expected [1.000] actual [2.000]
+          VERIFY STOP HAPPENED ONCE
+```
