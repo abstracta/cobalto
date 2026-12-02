@@ -684,6 +684,14 @@ class LiteralSplitTest(TempDirTestCase):
                 self.assertEqual([width(line) for line in lines[:-1]], [72] * (len(lines) - 1))
                 self.assertLessEqual(width(lines[-1]), 72)
 
+    def test_a_doubled_quote_at_column_72_moves_the_literal_instead_of_ending_the_line_short(self):
+        # the first line has 57 columns for the literal, and the 57th is the
+        # first quote of "": ending the line at column 71 instead would make
+        # the compiler pad it with a space, which the literal would gain
+        literal = '"' + "A" * 55 + '""' + "B" * 5 + '"'
+        lines = self.split(literal)
+        self.assertEqual(lines, [" " * 16 + '"' + "A" * 55, '      -    """BBBBB"'])
+
     def test_the_pieces_add_up_to_the_literal(self):
         literal = '"' + "ÑA" * 30 + '"'
         lines = self.split(literal)
@@ -731,6 +739,77 @@ class TextOutsideAsciiTest(TempDirTestCase):
         self.assertEqual(comment, ["      * Señal, ñandú, Ωμέγα: a comment cut at the 72nd byte, not"])
         self.assertIn('           MOVE "MUÑOZ" TO WS-NAME.', self.lines)
         self.assertNotIn("ENC000", "\n".join(self.lines))
+
+
+def comment_box(text):
+    """A comment line that fills columns 7 to 72 in characters, as editors
+    draw boxes: with characters outside ASCII it takes more than 72 bytes,
+    and the compiler drops what is past the 72nd."""
+    return ("      * " + text).ljust(71) + "*"
+
+
+class CommentBoxesTest(TempDirTestCase):
+    """Comment boxes outside ASCII in every part of a program and in a
+    copybook: the copies cut each one at its 72nd byte."""
+
+    PROGRAM = "\n".join([
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. BOXPROG.",
+        comment_box("Programa de cálculo de señales"),
+        "       ENVIRONMENT DIVISION.",
+        comment_box("Configuración del entorno: Ωμέγα"),
+        "       DATA DIVISION.",
+        "       WORKING-STORAGE SECTION.",
+        comment_box("Área de trabajo, año y mañana"),
+        "       COPY BOXCOPY.",
+        "       LINKAGE SECTION.",
+        comment_box("Parámetros de la llamada"),
+        "       01  LK-NAME                   PIC X(10).",
+        "       PROCEDURE DIVISION USING LK-NAME.",
+        comment_box("Lógica principal, con acentos"),
+        "       MAIN-PARA.",
+        '           MOVE "MUÑOZ" TO WS-NAME',
+        "           MOVE WS-NAME TO LK-NAME",
+        "           GOBACK.",
+        ""])
+    COPYBOOK = "\n".join([
+        comment_box("Copia con campos de la señal"),
+        "       01  WS-NAME                   PIC X(10).",
+        ""])
+
+    def setUp(self):
+        super().setUp()
+        self.prog = self.write("BOXPROG.cbl", self.PROGRAM)
+        self.write("BOXCOPY.cpy", self.COPYBOOK)
+
+    def assert_fits(self, lines):
+        self.assertEqual([line for line in lines if width(line) > 72], [])
+        boxes = [line for line in lines if line.startswith("      * ") and line.rstrip().endswith("*")]
+        self.assertEqual(boxes, [], "a box kept the asterisk past its 72nd byte")
+
+    def test_the_lines_of_a_program_are_longer_in_bytes_than_in_characters(self):
+        lines = self.PROGRAM.splitlines() + self.COPYBOOK.splitlines()
+        boxes = [line for line in lines if line.endswith("*")]
+        self.assertEqual(len(boxes), 6)
+        self.assertTrue(all(len(line) == 72 and width(line) > 72 for line in boxes))
+
+    def test_the_in_program_copy(self):
+        suite = parse_dsl(self.write("BOX.cblt", fixed("""
+            TESTSUITE TSTBOX 'Comment boxes'
+            PROGRAM BOXPROG
+
+            TESTCASE 'the name'
+                PERFORM MAIN-PARA
+                EXPECT WS-NAME TO BE 'MUÑOZ'
+        """)))
+        for with_coverage in (False, True):
+            with self.subTest(coverage=with_coverage):
+                w, _ = inprog.generate(suite, self.prog, [], with_coverage=with_coverage)
+                self.assert_fits(w.lines)
+
+    def test_the_instrumented_copy_of_an_external_suite(self):
+        w, _ = inprog.generate_coverage(self.prog, [])
+        self.assert_fits(w.lines)
 
 
 if __name__ == "__main__":

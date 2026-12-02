@@ -469,7 +469,8 @@ ENC_SUITE = f"""\
 
 
 @scenario("ENCODING", "text outside ASCII in values and descriptions, saved as UTF-8: the console, "
-                      "results.json and junit.xml show it as written, and cuts fall between characters",
+                      "results.json, junit.xml and sonar-tests.xml show it as written, and cuts fall "
+                      "between characters",
           args=("test", "-v"), rc=1,
           expect=("PASS  same bytes", "FAIL  different name, to see both values",
                   "#2 EQUALS: expected [MUÑOS] actual [MUÑOZ]", "EXPECT WS-NAME TO BE 'MUÑOS'",
@@ -500,6 +501,11 @@ def encoding(p):
     assert names == [c["name"] for c in cases], names
     failure = junit.find(".//testcase[@name='different name, to see both values']/failure")
     assert failure.get("message").endswith("(EXPECT WS-NAME TO BE 'MUÑOS')"), failure.get("message")
+    sonar = ET.parse(os.path.join(p.root, "build", "sonar-tests.xml")).getroot()
+    assert [tc.get("name") for tc in sonar.iter("testCase")] == names, list(sonar.iter("testCase"))
+    failure = sonar.find(".//testCase[@name='different name, to see both values']/failure")
+    assert failure.get("message") == "#2 EQUALS: expected [MUÑOS] actual [MUÑOZ]  (EXPECT WS-NAME TO BE 'MUÑOS')", \
+        failure.get("message")
 
 
 # --- structured output: --json, results.json, --version ---------------------
