@@ -2,7 +2,8 @@
 
 **Status:** a proposal for discussion. Nothing in this document is implemented.
 **Scope:** the DSL, the generated COBOL, the CLI and the profiles. Nothing changes in the COBOL core (`src/cobalto/lib/`).
-**Depends on:** [abstracta/cobalto#36](https://github.com/abstracta/cobalto/pull/36), which fixes [abstracta/cobalto#35](https://github.com/abstracta/cobalto/issues/35) and makes `RETURN-CODE` checkable.
+**Builds on:** [abstracta/cobalto#36](https://github.com/abstracta/cobalto/pull/36), merged, which makes `RETURN-CODE` checkable ([abstracta/cobalto#35](https://github.com/abstracta/cobalto/issues/35)), and [abstracta/cobalto#42](https://github.com/abstracta/cobalto/pull/42), merged, which keeps the `VERIFY` counters from wrapping ([abstracta/cobalto#41](https://github.com/abstracta/cobalto/issues/41)).
+**Roadmap:** the "Batch steps" row of the roadmap to 1.0 in the README points to [abstracta/cobalto#38](https://github.com/abstracta/cobalto/issues/38), which this document designs.
 
 A batch program runs in production as one step of a job. It reads input files, writes output files and ends with a return code. The job (`COND`, `IF RC` in JCL) or the scheduler then evaluates that code. This proposal adds a test case with that shape:
 
@@ -252,7 +253,7 @@ It is worth reconsidering if the size of the generated code becomes a problem.
 6. **A missing golden file or fixture, or one that does not fit the record**, is an error before the run, never a pass (section 7).
 7. **An I/O error on a generated file during the run**, any status other than `00` and `10`, fails the assert with the status as the actual value. A golden file that the host cannot find reads as `35`.
 8. **The program's declaratives also see the generated files.** A `USE AFTER STANDARD ERROR PROCEDURE ON INPUT` (or `OUTPUT`) applies to them, since it names an open mode and not a file. The error still reaches the assert through the generated file's own `FILE STATUS`, but the program's procedure runs first. The reference has to say so.
-9. **Counters.** The comparison counts records in `PIC 9(9)`. The control items that exist today, `CBLT-HIT`, `CBLT-READ-COUNT` and `CBLT-WRITE-COUNT`, are `PIC 9(5)`, and they wrap silently: with GnuCOBOL 3.2, `ADD 1` to `99999` gives `00000` (appendix A.6). A `VERIFY READ` on a file of more than 99,999 records would then be wrong without a word. They are generated items, not part of the core, so phase 1 widens them to `PIC 9(9)`.
+9. **Counters.** The comparison counts records in `PIC 9(9)`, the width of the `VERIFY` counters since #42 (`dsl.COUNTER_DIGITS`). Each count uses the same `ON SIZE ERROR CONTINUE` as those counters, so a full count stays at 999,999,999 instead of wrapping to zero, as a counter without that clause does with GnuCOBOL 3.2 (appendix A.6). The count only places a difference in the file. The verdict compares record by record, and a file that ends before the other is a difference whatever the count says.
 10. **`--update-golden`** never changes the outcome of the run that wrote the files.
 11. **A capture stops at the program's first stop.** A record written after the first `STOP RUN`, `GOBACK` or `EXIT PROGRAM` of the case is not captured, since production would never write it (section 2.3). `VERIFY WRITE` still counts every `WRITE` the copy executed.
 
@@ -415,7 +416,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 
 1. **Phase 1, local GnuCOBOL and `remote-sim`.**
    - In the DSL: `MOCK FILE ... FROM` and `EXPECT FILE ... TO MATCH`.
-   - In the generated copy: the `SELECT`s, `FD`s, captures and comparison, the open-state tracking, captures that stop at the first stop, and the counters widened to `PIC 9(9)`.
+   - In the generated copy: the `SELECT`s, `FD`s, captures and comparison, the open-state tracking, and captures that stop at the first stop.
    - In the CLI: the layout calculator, the check and conversion of data files, the bindings through `DD_`, the field diff, `--update-golden`, and the messages of section 7.
    - Tests: unit tests per module, scenarios per code, the dialect check on a copy with generated files, and an interface case of `LOANBTCH.cblt` rewritten with a fixture and golden files. A `CHANGELOG.md` entry.
 2. **Phase 2.** Variable-length records. Staging and binding of data files on OpenVMS, verified on a real host. Bringing captures back from remote hosts for the diff.
@@ -432,8 +433,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 6. **Which `WRITE` wrote a record.** Should each captured record keep the `WRITE` that wrote it, so the diff names one layout instead of every candidate?
 7. **Limits.** Is 9,999 data files per run enough, or should the names use letters too?
 8. **Naming a file by its DD or `ASSIGN` name.** Should `MOCK FILE` and `EXPECT FILE` also accept the `ASSIGN` target (`'LOANIN'`) next to the `SELECT` name, for people who know the job better than the program?
-9. **Counters.** Should widening the `PIC 9(5)` counters go first, in a pull request of its own? The silent wrap affects `VERIFY` today, without this feature.
-10. **A stop that ends `RUN`.** After a `STOP RUN` in a performed paragraph, the copy keeps running the caller (appendix A.8). #36 gives back the return code of the first stop, and this proposal makes captures stop there, but the counters and `VERIFY STOP` still see what ran after it. Is it worth an issue of its own to make a stop end `RUN` for every suite, given the reasons design.md (6.4) gives for the guard per paragraph?
+9. **A stop that ends `RUN`.** After a `STOP RUN` in a performed paragraph, the copy keeps running the caller (appendix A.8). #36 gives back the return code of the first stop, and this proposal makes captures stop there, but the counters and `VERIFY STOP` still see what ran after it. Is it worth an issue of its own to make a stop end `RUN` for every suite, given the reasons design.md (6.4) gives for the guard per paragraph?
 
 ## Appendix A. Experiments
 
@@ -502,7 +502,7 @@ With `MOVE 300 TO RETURN-CODE` and `STOP RUN`, the exit status is 44.
 
 ### A.6 A `PIC 9(5)` counter
 
-`ADD 1 TO WS-HIT`, with `WS-HIT PIC 9(5) VALUE 99999` and no `ON SIZE ERROR`, displays `00000`.
+`ADD 1 TO WS-HIT`, with `WS-HIT PIC 9(5) VALUE 99999` and no `ON SIZE ERROR`, displays `00000`. The `VERIFY` counters of the in-program copy were declared this way until #42, which made them `PIC 9(9)` and added `ON SIZE ERROR CONTINUE`.
 
 ### A.7 The generated forms in the strict dialects
 
