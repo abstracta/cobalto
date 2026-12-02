@@ -66,7 +66,7 @@ A change comes with its tests: a unit test for the module it touches, a scenario
 
 - One topic per pull request.
 - Say what you verified and how: which layers you ran, with which compiler and version. If something could not be verified, say that too.
-- CI runs the test layers on Linux and macOS, and the lint, unit tests and packaging of the extension. It has to pass.
+- CI runs the test layers on Linux, and the lint, unit tests and packaging of the extension. It has to pass. The test layers run on macOS only for release tags.
 
 ## Releasing
 
@@ -77,6 +77,7 @@ For maintainers. The CLI and the VS Code extension are released separately, each
 1. In a pull request, raise `__version__` in `src/cobalto/__init__.py` and replace `Unreleased` in its section of [CHANGELOG.md](CHANGELOG.md) with the date of the release. Merge it.
 2. Tag the merge commit and push the tag: `git tag vX.Y.Z`, then `git push origin vX.Y.Z`.
 3. The workflow checks that the tag matches the version and that its changelog section has a date, builds the package, installs it in a clean environment and runs the example regression with it. The publishing job runs in the `pypi` environment, which asks a maintainer to approve it. After PyPI, it creates the GitHub release with the notes from the changelog.
+4. The tag also starts [CI](.github/workflows/ci.yml), the only run with the test layers on macOS. Approve the publishing job only after that run passes: a failure caught before PyPI does not use up the version.
 
 PyPI does not accept the same version twice: a release that went out wrong is fixed with the next version.
 
