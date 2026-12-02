@@ -499,6 +499,10 @@ class ParseVerifyTest(unittest.TestCase):
     def test_sql_can_name_a_text(self):
         self.assertEqual(self.fields("SQL 'CUSTOMERS' HAPPENED ONCE"), ("SQL", "'CUSTOMERS'", "exact", 1))
 
+    def test_sql_text_with_spaces_is_one_name(self):
+        self.assertEqual(self.fields("SQL 'UPDATE ACCOUNT' HAPPENED ONCE"), ("SQL", "'UPDATE ACCOUNT'", "exact", 1))
+        self.assertEqual(self.fields('SQL "FETCH  C1" NEVER HAPPENED'), ("SQL", '"FETCH  C1"', "exact", 0))
+
     def test_lowercase_is_accepted_and_the_name_keeps_its_case(self):
         self.assertEqual(self.fields("paragraph Calc-Total happened once"), ("PARAGRAPH", "Calc-Total", "exact", 1))
 

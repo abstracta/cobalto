@@ -11,6 +11,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LIB_DIR = os.path.join(HERE, "lib")              # the COBOL core that ships with the CLI
 PROFILES_DIR = os.path.join(HERE, "profiles")    # one file per built-in profile
 
+# "exec_sql" of a profile: whether its build has an SQL precompiler
+# ("precompiler", the default) or not ("mock": every EXEC SQL is mocked or
+# fails its test case, see inprog).
+EXEC_SQL_MODES = ("precompiler", "mock")
+
 # What a cblt.json does not say. "lib" defaults to LIB_DIR.
 DEFAULTS = {"profile": "gnucobol", "sources": ["src/*.cbl"], "tests": ["tests/*.cblt", "tests/*.cbl"],
             "build": "build", "copybooks": [], "test_prefix": "TST"}
@@ -66,7 +71,11 @@ def profile_of(cfg, name=None):
     name = name or cfg["profile"]
     if name not in cfg["profiles"]:
         raise CobaltoError("E101", profile=name, available=", ".join(cfg["profiles"]))
-    return name, cfg["profiles"][name]
+    prof = cfg["profiles"][name]
+    value = prof.get("exec_sql", EXEC_SQL_MODES[0])
+    if value not in EXEC_SQL_MODES:
+        raise CobaltoError("E107", profile=name, value=value, valid=", ".join(EXEC_SQL_MODES))
+    return name, prof
 
 
 def copy_dirs_of(cfg):

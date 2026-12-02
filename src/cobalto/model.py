@@ -28,3 +28,12 @@ class Generated:
     @property
     def tests(self):
         return self.gen_files + self.legacy_files
+
+
+# The failed assert an in-program copy records when an SQL statement is
+# reached with no MOCK SQL and no precompiler ("exec_sql": "mock"): the
+# expected value, and the start of the description, which goes on with
+# "file:line". The generator writes them and the reader of results
+# recognizes them (CBLT-W310).
+SQL_NO_MOCK_EXPECTED = "a MOCK SQL for this statement"
+SQL_NO_MOCK_MESSAGE = "SQL without a MOCK at "

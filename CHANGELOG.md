@@ -4,6 +4,15 @@ Changes to the Cobalto CLI: the commands, the suite language, the COBOL core, th
 
 Until 1.0, a minor version can change the CLI, the suite language and the file formats. Every such change is listed here. Each section is headed `## X.Y.Z - YYYY-MM-DD`, or `## X.Y.Z - Unreleased` while it is being prepared; the release workflow refuses to publish a version whose section has no date.
 
+## 0.9.0 - Unreleased
+
+- A program with embedded SQL can be tested with GnuCOBOL and no precompiler or database. The new profile field `exec_sql` says whether the build has a precompiler: `"precompiler"`, the default and the behavior until now, or `"mock"`, which the built-in GnuCOBOL profiles and `remote-sim` now set. With `"mock"`, the in-program copy keeps no `EXEC SQL`: `INCLUDE SQLCA` becomes an `SQLCA` written by Cobalto with the usual field names, `INCLUDE member` is read as a `COPY`, cursor and table declarations and `BEGIN`/`END DECLARE SECTION` are removed, each mocked statement starts from the `SQLCA` of a successful one, and `WHENEVER SQLERROR`, `NOT FOUND` and `SQLWARNING` with `CONTINUE` or `GO TO` are checked after each mocked statement. A statement that a test case reaches with no `MOCK SQL` fails that case and ends it, with the new warning `CBLT-W310`; it never passes. See [Embedded SQL without a precompiler](docs/reference.md#embedded-sql-without-a-precompiler).
+- With `"exec_sql": "mock"`, a source of `sources` that contains `EXEC SQL` is left out of the build with the new warning `CBLT-W309`, instead of breaking the build of every suite of the project. An external suite that calls it stops at run time with `ERROR`. A project whose GnuCOBOL build runs a precompiler sets `"exec_sql": "precompiler"` on that profile in its `cblt.json`.
+- A value of `exec_sql` other than those two stops the run with the new error `CBLT-E107`.
+- When several targets cover one `EXEC SQL` statement, every one of them counts it and the mock with the longest text applies. Until now only the first target saw the statement, so a catch-all `MOCK SQL` hid it from `VERIFY SQL 'COMMIT'`, and `VERIFY SQL 'COMMIT' NEVER HAPPENED` could pass after a `COMMIT`.
+- SQL declarations in the `PROCEDURE DIVISION` (`INCLUDE`, `DECLARE`, `BEGIN`/`END DECLARE SECTION`, `WHENEVER`) are no longer matched by `MOCK SQL` or counted by `VERIFY SQL`, with or without a precompiler.
+- `VERIFY SQL` accepts a quoted text with spaces, such as `VERIFY SQL 'UPDATE ACCOUNT' HAPPENED ONCE`, which was a DSL error.
+
 ## 0.8.0 - 2026-11-22
 
 First release published on PyPI: `pip install cobalto` installs the `cobalto` command and its short alias `cblt`.

@@ -341,7 +341,7 @@ Complete example in `tests/INVOICE.cblt` (on `src/INVOICE.cbl`) and `tests/LEGAC
 | `MOCK PARAGRAPH name` … `END-MOCK` | Replaces the body of the paragraph with the COBOL of the block (empty = `CONTINUE`) |
 | `MOCK CALL 'PROG'` / `MOCK CALL identifier` … `END-MOCK` | Replaces the `CALL`s to that literal (or to that variable, for a dynamic CALL); the block can set the parameters, which are fields of the program. If the `CALL` had `NOT ON EXCEPTION`, that body runs after the mock |
 | `MOCK FILE file` … `END-MOCK` | Replaces `OPEN`, `CLOSE`, `READ`, `WRITE`, `REWRITE`, `DELETE` and `START` on that file. Inside go the blocks `ON READ`, `ON READ AT END`, `ON WRITE`, `ON REWRITE`, `ON DELETE`, `ON START`, `ON OPEN`, `ON CLOSE` with COBOL; without blocks, everything is a no-op with `FILE STATUS` "00" and `READ` returns end of file |
-| `MOCK SQL ['text']` … `END-MOCK` | Replaces the `EXEC SQL ... END-EXEC` statements (all of them, or the ones that contain the text, ignoring spaces); the block sets the host variables and `SQLCODE` |
+| `MOCK SQL ['text']` … `END-MOCK` | Replaces the `EXEC SQL ... END-EXEC` statements (all of them, or the ones that contain the text, ignoring spaces); the block sets the host variables and `SQLCODE`. When several `MOCK SQL` of a case cover a statement, the one with the longest text applies. Declarations (`INCLUDE`, `DECLARE`, `BEGIN`/`END DECLARE SECTION`, `WHENEVER`) are neither mocked nor counted. Without a precompiler, see [Embedded SQL without a precompiler](#embedded-sql-without-a-precompiler) |
 | `MOCK CLOCK` … `END-MOCK` | Lines `DATE 'yymmdd'`, `DATE YYYYMMDD '...'`, `DAY 'yyddd'`, `DAY YYYYDDD '...'`, `DAY-OF-WEEK 'd'`, `TIME 'hhmmsscc'`; replaces the `ACCEPT ... FROM DATE/DAY/TIME` statements of that kind |
 | `VERIFY PARAGRAPH name HAPPENED n TIMES` | Counts the entries to the paragraph in the test case (by `PERFORM`, `GO TO` or fall-through) |
 | `VERIFY CALL 'PROG' ...` / `VERIFY READ\|WRITE\|REWRITE\|DELETE\|START\|OPEN\|CLOSE file ...` / `VERIFY SQL ...` / `VERIFY CLOCK ...` | The same for CALL, file operations, SQL and clock |
@@ -365,10 +365,59 @@ Known limitations of in-program mode:
 - In the copy, the `STOP RUN`, `GOBACK` and `EXIT PROGRAM` of the program **end the test case, not the process**: they set `CBLT-STOPPED` to true (`EXPECT CBLT-STOPPED TO BE TRUE` or `VERIFY STOP HAPPENED ONCE` check it) and the statements that follow in the same paragraph are guarded with `IF CBLT-NOT-STOPPED`. The guard is per paragraph: if the `STOP` happened in a paragraph called with `PERFORM`, the caller goes on with whatever it has after that `PERFORM`, unless it has a `STOP` of its own further up (then it stops too). That is why an interface case looks at what came out, not at what happened after the `STOP`.
 - `RUN` executes only the entry (first paragraph or section); if the main flow falls from one paragraph into the next without `PERFORM`, use `PERFORM entry THRU last`.
 - Inside a `MOCK CALL`, `CBLT-CALL-COUNT` is 1 on the first call of the case to that program, 2 on the second, and so on.
-- `MOCK SQL` leaves the original `EXEC SQL` in the "no mock" branch, so the copy still needs the site's precompiler, and `SQLCA` has to be declared by the program. It is not verified with any real precompiler (GnuCOBOL does not ship one).
+- With a profile that has a precompiler (`"exec_sql": "precompiler"`), `MOCK SQL` leaves the original `EXEC SQL` in the "no mock" branch, so the copy still goes through the site's precompiler, and `SQLCA` has to be declared by the program. That mode is not verified with any real precompiler (GnuCOBOL does not ship one). Without a precompiler, see [Embedded SQL without a precompiler](#embedded-sql-without-a-precompiler).
 - `ACCEPT`/`DISPLAY` are treated as verbs without `ON EXCEPTION` (COBOL 85): in `CALL ... ON EXCEPTION DISPLAY x NOT ON EXCEPTION ...` the `NOT` is assigned to the `CALL`.
 - Nested programs or several programs per file are not accepted in in-program mode (`CBLT-E406`). Free format: the parser detects it and parses it, but in-program generation on a free-format source is not verified with a compiler.
 - The parser and the rewriter are Cobalto's own (`cobparse.py`, `inprog.py`), with no dependencies and no third-party code; they cover common COBOL 85 plus `END-xxx`, `EVALUATE`, inline `PERFORM`, `COPY ... REPLACING` and continuation of literals. They do not cover `REPLACE`, `COPY` inside a statement, or exotic dialects.
+
+### Embedded SQL without a precompiler
+
+A program with `EXEC SQL` normally needs the site's precompiler before any COBOL compiler accepts it, and GnuCOBOL does not ship one. The profile field `exec_sql` says whether the build has one:
+
+- `"precompiler"` (the default when the field is absent): the in-program copy keeps every `EXEC SQL`, the mocked ones in the "no mock" branch, and the build has to run the precompiler. The VMS and Micro Focus profiles leave it like that.
+- `"mock"`: there is no precompiler and no database. The built-in GnuCOBOL profiles (`gnucobol`, `gnucobol-coverage`, `gnucobol-debug`, `gnucobol-ibm`, `gnucobol-mf`) and `remote-sim` set it.
+
+It is a property of the profile, not a flag of the command, because whether a precompiler exists is a fact of the environment, like the compile command; a project whose GnuCOBOL build does run a precompiler sets `"exec_sql": "precompiler"` on that profile in its `cblt.json`. Any other value stops the run with `CBLT-E107`.
+
+With `"mock"`, the in-program copy contains no `EXEC SQL` at all:
+
+- `EXEC SQL INCLUDE SQLCA END-EXEC` becomes a `SQLCA` written by Cobalto with the usual names: `SQLCAID`, `SQLCABC`, `SQLCODE`, `SQLERRM` (`SQLERRML`, `SQLERRMC`), `SQLERRP`, `SQLERRD` (`OCCURS 6`), `SQLWARN` (`SQLWARN0` to `SQLWARN7`), `SQLWARN8`, `SQLWARN9`, `SQLWARNA` and `SQLSTATE`. The names follow the common documentation of the SQLCA; the layout is not compared byte by byte with any vendor's.
+- `EXEC SQL INCLUDE member END-EXEC` is read like `COPY member`, searched in the same folders.
+- In the `DATA DIVISION`, `DECLARE ... CURSOR`, `DECLARE ... TABLE` and `BEGIN`/`END DECLARE SECTION` are removed; the host variables between them stay.
+- In the `PROCEDURE DIVISION`, a declaration becomes `CONTINUE`, and every other statement is a mock site. The variant of the `MOCK SQL` that applies starts from the `SQLCA` of a successful statement (`SQLCODE` zero, `SQLSTATE` "00000" and `SQLWARN` spaces, for the fields the program has), so a mock that does not set an outcome means success. The block sets the host variables and, for any other outcome, `SQLCODE` and `SQLSTATE`.
+- A statement that the test case reaches with no `MOCK SQL` that covers it is a failure of the case, never a pass: the case gets a failed assert ("SQL without a MOCK at FILE:LINE", with the statement as the actual value), ends there and the suite goes on with the next case. The CLI adds the warning `CBLT-W310` with the statement. The case ends instead of going on so that a loop that waits for an `SQLCODE`, such as a `FETCH` until 100, does not run forever.
+- `WHENEVER SQLERROR`, `WHENEVER NOT FOUND` and `WHENEVER SQLWARNING` with `CONTINUE` or `GO TO label` apply, as with a precompiler, to the statements that follow them in the source, and the copy checks them after each mocked statement: `SQLCODE < 0`, `SQLCODE = 100`, and `SQLWARN0 = "W"` or a positive `SQLCODE` other than 100. Any other action of `WHENEVER` stops the build with `CBLT-E406`, and so does an `EXEC SQL` in the `DECLARATIVES`.
+- The text after `END-EXEC` on the same line, other than a period, is not accepted (`CBLT-E404`).
+
+The original program, with its `EXEC SQL`, cannot be compiled without a precompiler, so with `"mock"` a source of `sources` that contains `EXEC SQL` is left out of the build with the warning `CBLT-W309`, before coverage instruments it, instead of breaking the build of every suite. The in-program suites of that program test it through their copy. An external suite that calls it does not get it either: the process stops at that `CALL` with the runtime's error (GnuCOBOL: `module 'ACCTUPD' not found`), the suite is reported as `ERROR` and the suites that had not run yet with `CBLT-W301`. Such a suite is left out with `--filter` or rewritten as an in-program suite.
+
+A program that debits an account and commits or rolls back, tested with no precompiler and no database (from Cobalto's own tests, [`tests/fixtures/sql/`](../tests/fixtures/sql/)):
+
+```cobol
+       TESTSUITE TSTACCT 'Account debit with embedded SQL, no database'
+       PROGRAM ACCTUPD
+
+       WORKING-STORAGE SECTION.
+       01  T-RC                      PIC 9(2).
+
+       BEFORE-EACH
+           MOVE 99 TO T-RC
+           MOCK SQL 'SELECT ACC_BAL'
+               MOVE 500 TO ACC-BAL
+           END-MOCK
+       END-BEFORE
+
+       TESTCASE 'a deadlock on the update rolls back and returns 12'
+           MOCK SQL 'UPDATE ACCOUNT'
+               MOVE -911 TO SQLCODE
+           END-MOCK
+           MOCK SQL 'ROLLBACK'
+           END-MOCK
+           RUN USING 'ACC0000001' 100 T-RC
+           EXPECT T-RC TO BE NUMERIC 12
+           VERIFY SQL 'ROLLBACK' HAPPENED ONCE
+           VERIFY SQL 'COMMIT' NEVER HAPPENED
+```
 
 ## Writing a test without the DSL
 
@@ -415,7 +464,7 @@ A profile says how to compile and run with one compiler on one platform. The bui
 | `vms-vsi-cobol` | Generated DCL plus ssh/scp. Mechanics verified with `remote-sim`; compile, link, run and results file verified with VSI COBOL V3.1-0007 on OpenVMS V8.4-2L3, with the generated scripts run by hand and the results read by `cobalto report`. The labels of the generated DCL build script were renamed after that verification. ssh/scp is not verified against a real OpenVMS |
 | `microfocus` | Template, not verified |
 
-Fields of a local profile: `compile`, `pre`, `run`, `post` (commands with `{lib} {build} {exe} {driver} {tests} {sources}`, plus `{incl}` with one `-I` per `copybooks` folder, and `{lib_rel}`, `{tests_rel}`, `{sources_rel}` and `{incl_rel}`, the same paths relative to the build folder, for a profile that compiles from inside it), `results_org` (`LINE SEQUENTIAL` or `SEQUENTIAL`), `results_format` (`lines` or `fixed200`), `results_path`, `error_regex`, `coverage_glob` (gcov report), `coverage` (`true` to turn on portable coverage without passing `--coverage`).
+Fields of a local profile: `compile`, `pre`, `run`, `post` (commands with `{lib} {build} {exe} {driver} {tests} {sources}`, plus `{incl}` with one `-I` per `copybooks` folder, and `{lib_rel}`, `{tests_rel}`, `{sources_rel}` and `{incl_rel}`, the same paths relative to the build folder, for a profile that compiles from inside it), `results_org` (`LINE SEQUENTIAL` or `SEQUENTIAL`), `results_format` (`lines` or `fixed200`), `results_path`, `error_regex`, `coverage_glob` (gcov report), `coverage` (`true` to turn on portable coverage without passing `--coverage`). The field `exec_sql` (`precompiler` or `mock`) applies to local and remote profiles alike: see [Embedded SQL without a precompiler](#embedded-sql-without-a-precompiler).
 
 A project adds or adjusts profiles in the `profiles` field of its `cblt.json`, stating only what changes. A profile with the name of a built-in one overrides those fields of it; a profile with a new name starts from another one with `extends`, or stands on its own if it states every field:
 
@@ -591,7 +640,7 @@ Limitations: the quality of the suites depends on the model and they have to be 
 - With `debug`, `.vscode/launch.json` and, in `build/`, `<suite>.vars.txt`, `<suite>.lines.json` and `<suite>.layout.json`.
 - With `suggest`, the draft `tests/<PROGRAM>.ai.cblt` and in `build/ai/` the prompts, answers and suites of each round.
 
-Messages of the CLI (prefix `CBLT-`): `E100` no suites, `E101` profile does not exist, `E102` host missing, `E103` `cblt.json` missing, `E104`/`E105` remote upload or build, `E106` manifest of `--generate-only` not found (`report`), `E200` DSL syntax, `E201` compile error mapped to its source line, `E202` build failed, `E203` source cannot be converted to 80 columns, `E300` no results file, `E400` program of `PROGRAM` not found, `E401` paragraph does not exist, `E402` `CALL` not found, `E403` file not declared or without that operation, `E404` the program could not be parsed (for example, copybook not found), `E405` paragraph with `NEXT SENTENCE`, `E406` program not fit for in-program mode, `E407` `MOCK`/`VERIFY` without `PROGRAM`; `E500` suite does not exist in `debug`, `E501` `debug` with a remote profile, `E600` `suggest` without an AI backend, `E601` the backend failed, `E602` the answer contains no suite; warnings `W301` suites that never started, `W302` `PROGRAM-ID` of a legacy test repeated in a DSL suite (that file is not compiled), `W303` text in columns 73-80, `W304` `MOCK SQL`/`MOCK CLOCK` with no statements to mock, `W305` program that could not be instrumented for coverage (the original is compiled), `W306` it ran with coverage but no `C` record arrived, `W307` assert records cut when the results file was copied (the description is missing and the values may be incomplete), `W308` a suite ran more asserts than its log keeps (500 entries, asserts plus test cases): the rest are counted with no detail, and if one of them failed the suite is reported as `ERROR` and the run fails, `W601` no round of `suggest` compiled, `W602` the best round has failures.
+Messages of the CLI (prefix `CBLT-`): `E100` no suites, `E101` profile does not exist, `E102` host missing, `E103` `cblt.json` missing, `E104`/`E105` remote upload or build, `E106` manifest of `--generate-only` not found (`report`), `E107` invalid value of `exec_sql` in the profile, `E200` DSL syntax, `E201` compile error mapped to its source line, `E202` build failed, `E203` source cannot be converted to 80 columns, `E300` no results file, `E400` program of `PROGRAM` not found, `E401` paragraph does not exist, `E402` `CALL` not found, `E403` file not declared or without that operation, `E404` the program could not be parsed (for example, copybook not found), `E405` paragraph with `NEXT SENTENCE`, `E406` program not fit for in-program mode, `E407` `MOCK`/`VERIFY` without `PROGRAM`; `E500` suite does not exist in `debug`, `E501` `debug` with a remote profile, `E600` `suggest` without an AI backend, `E601` the backend failed, `E602` the answer contains no suite; warnings `W301` suites that never started, `W302` `PROGRAM-ID` of a legacy test repeated in a DSL suite (that file is not compiled), `W303` text in columns 73-80, `W304` `MOCK SQL`/`MOCK CLOCK` with no statements to mock, `W305` program that could not be instrumented for coverage (the original is compiled), `W306` it ran with coverage but no `C` record arrived, `W307` assert records cut when the results file was copied (the description is missing and the values may be incomplete), `W308` a suite ran more asserts than its log keeps (500 entries, asserts plus test cases): the rest are counted with no detail, and if one of them failed the suite is reported as `ERROR` and the run fails, `W309` program with `EXEC SQL` left out of the build because the profile has no precompiler, `W310` SQL statement reached with no `MOCK SQL` (the case failed and ended there), `W601` no round of `suggest` compiled, `W602` the best round has failures.
 
 ## Source layout
 

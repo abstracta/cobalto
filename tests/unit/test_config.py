@@ -77,6 +77,18 @@ class BuiltinProfilesTest(ConfigTestCase):
             self.assertIn(field, gnucobol["compile"])
         self.assertEqual(gnucobol["run"], "{exe}")
 
+    def test_profiles_that_compile_with_cobc_have_no_sql_precompiler(self):
+        profiles = config.builtin_profiles()
+        for name in ("gnucobol", "gnucobol-coverage", "gnucobol-debug", "gnucobol-ibm", "gnucobol-mf", "remote-sim"):
+            with self.subTest(profile=name):
+                self.assertEqual(profiles[name].get("exec_sql"), "mock")
+
+    def test_profiles_of_other_compilers_keep_the_default_exec_sql(self):
+        profiles = config.builtin_profiles()
+        for name in ("microfocus", "vms-vsi-cobol"):
+            with self.subTest(profile=name):
+                self.assertNotIn("exec_sql", profiles[name])
+
     def test_template_kept_in_a_file_is_loaded_as_text(self):
         remote = config.builtin_profiles()["remote-sim"]
         with open(os.path.join(config.PROFILES_DIR, "remote-sim.build.sh"), encoding="utf-8") as fh:
@@ -169,6 +181,24 @@ class ProfileOfTest(ConfigTestCase):
         with self.assertRaises(CobaltoError) as caught:
             profile_of(cfg)
         self.assertEqual(caught.exception.code, "E101")
+
+
+    def test_exec_sql_of_the_profile_is_precompiler_or_mock(self):
+        cfg = self.project({"profiles": {"db2": {"extends": "gnucobol", "exec_sql": "precompiler"}}})
+        self.assertEqual(profile_of(cfg, "db2")[1]["exec_sql"], "precompiler")
+        self.assertEqual(profile_of(cfg, "gnucobol")[1]["exec_sql"], "mock")
+
+    def test_unknown_exec_sql_is_error_e107(self):
+        cfg = self.project({"profiles": {"typo": {"extends": "gnucobol", "exec_sql": "mok"}}})
+        with self.assertRaises(CobaltoError) as caught:
+            profile_of(cfg, "typo")
+        err = caught.exception
+        self.assertEqual((err.code, err.kw["profile"], err.kw["value"], err.kw["valid"]),
+                         ("E107", "typo", "mok", "precompiler, mock"))
+
+    def test_unknown_exec_sql_of_a_profile_not_in_use_is_not_an_error(self):
+        cfg = self.project({"profiles": {"typo": {"extends": "gnucobol", "exec_sql": "mok"}}})
+        self.assertEqual(profile_of(cfg, "gnucobol")[0], "gnucobol")
 
 
 class CopyDirsTest(ConfigTestCase):

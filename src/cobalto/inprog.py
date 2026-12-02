@@ -38,12 +38,19 @@ import re
 
 from . import coverage as covmod
 from .cobolgen import CobolWriter
-from .cobparse import Program, ParseError, VERBS
+from .cobparse import Program, ParseError, VERBS, sql_is_declaration, sql_verb
 from .dsl import DslError, gen_expect
 from .messages import CobaltoError, warn
+from .model import SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
 
 FILE_OPS = ("READ", "WRITE", "REWRITE", "DELETE", "START", "OPEN", "CLOSE")
 CLOCK_KINDS = ("DATE", "DATE YYYYMMDD", "DAY", "DAY YYYYDDD", "DAY-OF-WEEK", "TIME")
+# What a precompiler checks after each SQL statement in the scope of an
+# EXEC SQL WHENEVER, in the order the checks are emitted (IBM Db2 SQL
+# Reference, WHENEVER statement).
+WHENEVER_TESTS = (("SQLERROR", "SQLCODE < 0"),
+                  ("NOT FOUND", "SQLCODE = 100"),
+                  ("SQLWARNING", 'SQLWARN0 = "W" OR (SQLCODE > 0 AND SQLCODE NOT = 100)'))
 
 
 class Target:
@@ -166,8 +173,14 @@ def classify_cases(suite, prog, entry):
 
 # ---------------------------------------------------------------- generator
 class Generator:
-    def __init__(self, suite, prog):
+    def __init__(self, suite, prog, exec_sql="precompiler"):
         self.s, self.p = suite, prog
+        # "mock": there is no precompiler, so no EXEC SQL is left in the copy
+        # (see collect_sql_stubs and emit_sql)
+        self.stub = exec_sql == "mock"
+        self.sql_checks = {}        # token idx of an SQL statement -> [(test, label, origin)] of WHENEVER
+        self.sql_no_mock = False    # an SQL statement jumps to CBLT-SQL-NO-MOCK
+        self.data_names = {it.name for it in prog.data_items if it.name}
         self.w = CobolWriter(limit=72 if prog.fmt == "fixed" else 250)
         self.targets = {}
         self.sites_by_start = {}
@@ -236,6 +249,8 @@ class Generator:
             elif t.kind == "SQL":
                 want = re.sub(r"\s+", "", t.name)
                 for st, text in p.sql_sites():
+                    if sql_is_declaration(text):
+                        continue    # DECLARE, INCLUDE, WHENEVER...: nothing executes there
                     if not want or want in re.sub(r"\s+", "", text).upper():
                         t.sites.append(Site(t, st, "", {"text": text}))
                 if not t.sites:
@@ -268,6 +283,46 @@ class Generator:
                     self.sites_by_start.setdefault(site.stmt.start, []).append(site)
                     if t.mocks:
                         self.mocked_ranges.append((site.stmt.start, site.stmt.end))
+        if self.stub:
+            self.collect_sql_stubs()
+
+    def collect_sql_stubs(self):
+        """Without a precompiler every EXEC SQL of the PROCEDURE DIVISION is
+        a site, mocked or not: no EXEC SQL is left in the copy. Along the way
+        it follows EXEC SQL WHENEVER as a precompiler does, by position in
+        the source: each statement gets the checks of the last WHENEVER of
+        each condition above it."""
+        p = self.p
+        if p.declaratives:
+            d0, d1 = p.declaratives
+            sql = next((j for j in range(d0, d1) if p.up(j) == "EXEC" and p.up(j + 1) == "SQL"), None)
+            if sql is not None:
+                f, n = self.origin(p.tokens[sql].line)
+                raise InProgramError("E406", program=p.program_id,
+                                     detail=f"EXEC SQL inside DECLARATIVES ({os.path.basename(f)}:{n}) is not "
+                                            f"supported without a precompiler")
+        active = {}
+        for st, text in sorted(p.sql_sites(), key=lambda x: x[0].start):
+            if sql_verb(text) == "WHENEVER":
+                cond, label = self.parse_whenever(st, text)
+                active[cond] = (label, self.origin(st.line))
+            elif not sql_is_declaration(text):
+                self.sql_checks[st.start] = [(test, active[c][0], active[c][1]) for c, test in WHENEVER_TESTS
+                                             if c in active and active[c][0]]
+            if st.start not in self.sites_by_start:
+                self.sites_by_start[st.start] = [Site(None, st, "", {"text": text})]
+            self.mocked_ranges.append((st.start, st.end))
+
+    def parse_whenever(self, st, text):
+        """(condition, label or None for CONTINUE) of an EXEC SQL WHENEVER."""
+        m = re.match(r"^WHENEVER\s+(SQLERROR|SQLWARNING|NOT\s+FOUND)\s+"
+                     r"(?:CONTINUE|GO\s*TO\s+(?::\s*)?([A-Za-z0-9][A-Za-z0-9-]*))\s*$", text.strip(), re.I)
+        if not m:
+            f, n = self.origin(st.line)
+            raise InProgramError("E406", program=self.p.program_id,
+                                 detail=f"EXEC SQL {' '.join(text.split())} ({os.path.basename(f)}:{n}): without "
+                                        f"a precompiler only WHENEVER ... CONTINUE and WHENEVER ... GO TO are supported")
+        return " ".join(m.group(1).upper().split()), (m.group(2).upper() if m.group(2) else None)
 
     def collect_guards(self, stops):
         """After a rewritten STOP, the top-level statements that follow
@@ -556,6 +611,9 @@ class Generator:
         p, w = self.p, self.w
         st = sites[0].stmt
         o = self.origin(st.line)
+        if st.verb == "EXEC":
+            self.emit_sql(sites, st, indent)
+            return
         if st.verb in ("OPEN", "CLOSE"):
             self.emit_open_close(sites, st, indent)
             return
@@ -590,9 +648,6 @@ class Generator:
             w.b(f"MOVE CBLT-HIT({counter}) TO CBLT-CALL-COUNT", o, ind)
             self.emit_dsl_body(m.body, m.line, ind)
             self.emit_phrase_body(st, ("NOT ON EXCEPTION", "NOT ON OVERFLOW"), ind)
-            return
-        if kind == "SQL":
-            self.emit_dsl_body(m.body, m.line, ind)
             return
         if kind == "CLOCK":
             w.b(f"MOVE {m.clock[site.op]} TO {site.details['target']}", o, ind)
@@ -652,6 +707,73 @@ class Generator:
         done = self.emit_phrase_body(st, ("NOT INVALID KEY",), ind)
         if not status and not body and not done:
             w.b("CONTINUE", o, ind)
+
+    def emit_sql(self, sites, st, indent):
+        """An EXEC SQL. Every target whose text it contains counts it, and
+        the mocks of those targets are tried from the most specific (longest
+        text) to the catch-all: a catch-all MOCK SQL and a VERIFY SQL 'COMMIT'
+        both see a COMMIT. With no mock active, the original statement runs
+        (precompiler) or the case fails (no precompiler, emit_sql_no_mock).
+        Without a precompiler, a declaration (DECLARE, WHENEVER...) becomes
+        CONTINUE, and a mocked statement starts from the SQLCA of a
+        successful one before the mock sets the outcome."""
+        w = self.w
+        o = self.origin(st.line)
+        text = sites[0].details["text"]
+        if self.stub and sql_is_declaration(text):
+            w.b("CONTINUE", o, indent)
+            return
+        tgts = [s.target for s in sites if s.target is not None]
+        for t in tgts:
+            w.b(f"ADD 1 TO CBLT-HIT({t.counters['']})", o, indent)
+        mocked = sorted((t for t in tgts if t.mocks), key=lambda t: -len(re.sub(r"\s+", "", t.name)))
+        if not mocked:
+            if self.stub:
+                self.emit_sql_no_mock(st, text, indent)
+            else:
+                # VERIFY only: count and copy the statement as is
+                self.emit_range(st.start, st.end, indent=indent, skip=st.start)
+            return
+        single = len(mocked) == 1
+        w.b(f"EVALUATE CBLT-MODE({mocked[0].mode})" if single else "EVALUATE TRUE", o, indent)
+        for t in mocked:
+            for m in t.mocks:
+                w.b(f"WHEN {m.variant}" if single else f"WHEN CBLT-MODE({t.mode}) = {m.variant}", o, indent)
+                if self.stub:
+                    self.emit_sql_reset((self.s.file, m.line), indent + 4)
+                self.emit_dsl_body(m.body, m.line, indent + 4)
+        w.b("WHEN OTHER", o, indent)
+        if self.stub:
+            self.emit_sql_no_mock(st, text, indent + 4)
+        else:
+            self.emit_original(st, indent + 4)
+        w.b("END-EVALUATE", o, indent)
+        for test, label, wo in self.sql_checks.get(st.start, []):
+            w.b(f"IF {test}", wo, indent)
+            w.b(f"GO TO {label}", wo, indent + 4)
+            w.b("END-IF", wo, indent)
+
+    def emit_sql_reset(self, origin, indent):
+        """The SQLCA of a successful statement, for the fields the program
+        has: a precompiled statement always sets them, so a mock that does
+        not set an outcome means success, not the outcome of the statement
+        before."""
+        for name, value in (("SQLCODE", "ZERO"), ("SQLSTATE", '"00000"'), ("SQLWARN", "SPACES")):
+            if name in self.data_names:
+                self.w.b(f"MOVE {value} TO {name}", origin, indent)
+
+    def emit_sql_no_mock(self, st, text, indent):
+        """No mock of the case covers this SQL statement and there is no
+        database behind it: a failed assert that says where and which, and
+        the case ends there (GO TO CBLT-SQL-NO-MOCK, like CBLT-FELL-OFF), so
+        that a loop waiting for an SQLCODE does not run forever."""
+        w = self.w
+        o = self.origin(st.line)
+        w.move_literal(f"{SQL_NO_MOCK_MESSAGE}{os.path.basename(o[0])}:{o[1]}"[:60], "CBLT-MSG", o, indent)
+        w.move_literal(SQL_NO_MOCK_EXPECTED, "CBLT-EXP", o, indent)
+        w.move_literal(re.sub(r":\s+", ":", " ".join(text.split()))[:60], "CBLT-ACT", o, indent)
+        w.b("GO TO CBLT-SQL-NO-MOCK", o, indent)
+        self.sql_no_mock = True
 
     def emit_open_close(self, sites, st, indent):
         p, w = self.p, self.w
@@ -826,6 +948,13 @@ class Generator:
         w.b('CALL "CBLTEQ" USING CBLT-CTX')
         w.b("ADD 1 TO CBLT-CASE-NR")
         w.b("GO TO CBLT-DISPATCH.")
+        if self.sql_no_mock:
+            w.a("CBLT-SQL-NO-MOCK.")
+            w.comment("CBLT: an SQL statement was reached with no MOCK SQL and no")
+            w.comment("database (\"exec_sql\": \"mock\"): the case fails and ends here")
+            w.b('CALL "CBLTEQ" USING CBLT-CTX')
+            w.b("ADD 1 TO CBLT-CASE-NR")
+            w.b("GO TO CBLT-DISPATCH.")
 
     def emit_ws_items(self):
         w = self.w
@@ -1035,14 +1164,16 @@ class Generator:
         return w
 
 
-def generate(suite, prog_path, copy_dirs, with_coverage=False):
+def generate(suite, prog_path, copy_dirs, with_coverage=False, exec_sql="precompiler"):
     """In-program copy of the suite, instrumented for portable coverage if
-    with_coverage. Returns (writer, coverage plan or None)."""
+    with_coverage. exec_sql is the "exec_sql" of the profile: "mock" when
+    no precompiler will see the copy. Returns (writer, coverage plan or
+    None)."""
     try:
-        prog = Program(prog_path, copy_dirs)
+        prog = Program(prog_path, copy_dirs, sql_stub=exec_sql == "mock")
     except ParseError as e:
         raise InProgramError("E404", detail=str(e))
-    g = Generator(suite, prog)
+    g = Generator(suite, prog, exec_sql)
     if with_coverage:
         g.cov = covmod.Plan(prog)
     return g.generate(), g.cov

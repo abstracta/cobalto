@@ -907,6 +907,106 @@ def w304(p):
 """))
 
 
+# --- embedded SQL without a precompiler ("exec_sql": "mock") --------------
+# The programs and suites are in tests/fixtures/sql: an account debit that
+# commits or rolls back, and a cursor with EXEC SQL WHENEVER.
+SQL_FIXTURES = os.path.join(os.path.dirname(HERE), "fixtures", "sql")
+
+
+def sql_fixture(p, *names):
+    for rel in names or ("src/ACCTUPD.cbl", "src/DCLACCT.cpy", "src/ACCTLIST.cbl",
+                         "tests/ACCTUPD.cblt", "tests/ACCTLIST.cblt"):
+        with open(os.path.join(SQL_FIXTURES, rel), encoding="utf-8") as fh:
+            p.write(rel, fh.read())
+
+
+def code_with_exec_sql(folder):
+    """Lines of the COBOL generated in folder that still have EXEC SQL in
+    their code (not in a comment)."""
+    found = []
+    for name in sorted(os.listdir(folder)):
+        if name.endswith(".cbl"):
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                found += [f"{name}: {ln.strip()}" for ln in fh
+                          if len(ln) > 7 and ln[6] not in "*/" and "EXEC SQL" in ln.upper()]
+    return found
+
+
+@scenario("OK-SQL", "embedded SQL with no precompiler and no database: rollback on -911, commit, cursor, WHENEVER",
+          args=("test", "--coverage"), rc=0,
+          expect=("CBLT-W309", "PASS  a deadlock on the update rolls back and returns 12",
+                  "PASS  a successful update commits", "PASS  counts the rows of the cursor",
+                  "PASS  an error on the fetch goes to the error routine", "src/ACCTUPD.cbl  (ACCTUPD)",
+                  "Cases: 5  Asserts: 16  Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("CBLT-E", "CBLT-W310"))
+def ok_sql(p):
+    """The original programs are left out of the build (W309) and no
+    generated source keeps an EXEC SQL: nothing needs a precompiler."""
+    sql_fixture(p)
+    r = subprocess.run([*CLI, "test", "--generate-only"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    left = code_with_exec_sql(os.path.join(p.root, "build"))
+    assert not left, left
+
+
+@scenario("W309", "a program with EXEC SQL no longer breaks the build of the other suites, --filter included",
+          args=("test", "--filter", "TSTCALC"), rc=0,
+          expect=("CBLT-W309", "src/ACCTUPD.cbl", "Suites: TSTCALC\n",
+                  "Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0"))
+def w309(p):
+    base_project(p)
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
+
+
+@scenario("W310", "an SQL statement reached with no MOCK SQL fails its case and ends it; a cursor loop does not hang",
+          rc=1,
+          expect=("CBLT-W310", "TSTLIST, test case 'the fetch has no mock'", "ACCTLIST.cbl:", "FETCH C1 INTO :WS-ID",
+                  "FAIL  the fetch has no mock", "expected [a MOCK SQL for this statement]",
+                  "PASS  the next case runs", "Cases: 2  Asserts: 2  Failures: 1  Skipped: 0  Errors: 0"))
+def w310(p):
+    sql_fixture(p, "src/ACCTLIST.cbl")
+    p.write("tests/ACCTLIST.cblt", """\
+       TESTSUITE TSTLIST 'A cursor with one mock missing'
+       PROGRAM ACCTLIST
+
+       TESTCASE 'the fetch has no mock'
+           MOCK SQL 'OPEN C1'
+           END-MOCK
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 0
+
+       TESTCASE 'the next case runs'
+           MOCK SQL
+           END-MOCK
+           MOCK SQL 'FETCH'
+               MOVE 100 TO SQLCODE
+           END-MOCK
+           RUN
+           VERIFY SQL 'CLOSE C1' HAPPENED ONCE
+""")
+
+
+@scenario("E107", "a profile whose exec_sql is neither precompiler nor mock", rc=2,
+          expect=("CBLT-E107", "'typo'", "'mok'", "precompiler, mock"))
+def e107(p):
+    base_project(p)
+    p.profile_from("typo", "gnucobol", exec_sql="mok")
+    p.config(lambda cfg: cfg.update(profile="typo"))
+
+
+@scenario("SQL-PRECOMP", "with \"exec_sql\": \"precompiler\" the copy keeps EXEC SQL for the site's precompiler",
+          args=("test", "--generate-only"), rc=0, absent=("CBLT-W309", "CBLT-E"))
+def sql_precomp(p):
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy", "tests/ACCTUPD.cblt")
+    p.profile_from("db2", "gnucobol", exec_sql="precompiler")
+    p.config(lambda cfg: cfg.update(profile="db2"))
+    r = subprocess.run([*CLI, "test", "--generate-only"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    left = code_with_exec_sql(os.path.join(p.root, "build"))
+    assert any("EXEC SQL INCLUDE SQLCA END-EXEC" in x for x in left), left
+    assert any("EXEC SQL ROLLBACK END-EXEC" in x for x in left), left
+
+
 @scenario("W305", "source with two programs: not instrumented for coverage", args=("test", "--coverage"), rc=0,
           expect=("CBLT-W305", "TWOPROG.cbl", "the original is compiled"))
 def w305(p):

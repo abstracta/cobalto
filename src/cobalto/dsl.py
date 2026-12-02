@@ -107,12 +107,17 @@ def parse_verify(n, rest):
     toks = rest.split()
     if not toks or toks[0].upper() not in VERIFY_KINDS:
         raise DslError(n, "VERIFY needs PARAGRAPH, CALL, READ, WRITE, REWRITE, DELETE, START, OPEN, CLOSE, SQL, CLOCK or STOP")
-    kind, i, name = toks[0].upper(), 1, None
-    if len(toks) > 1 and not (kind in NO_NAME_KINDS and toks[1].upper() in ("NEVER", "HAPPENED")):
-        name, i = toks[1], 2
+    kind, name = toks[0].upper(), None
+    after = rest.strip()[len(toks[0]):].strip()
+    quoted = re.match(r"""^('[^']*'|"[^"]*")(.*)$""", after)
+    if quoted:
+        # a literal can hold spaces: VERIFY SQL 'UPDATE ACCOUNT' ...
+        name, after = quoted.group(1), quoted.group(2)
+    elif len(toks) > 1 and not (kind in NO_NAME_KINDS and toks[1].upper() in ("NEVER", "HAPPENED")):
+        name, after = toks[1], " ".join(toks[2:])
     if name is None and kind not in NO_NAME_KINDS:
         raise DslError(n, f"VERIFY {kind} needs a name")
-    tail = " ".join(toks[i:]).upper()
+    tail = " ".join(after.split()).upper()
     pats = [(r"^NEVER HAPPENED$", "exact", 0), (r"^HAPPENED ONCE$", "exact", 1),
             (r"^HAPPENED (\d+) TIMES?$", "exact", None),
             (r"^HAPPENED AT LEAST (\d+) TIMES?$", "atleast", None),

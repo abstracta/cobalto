@@ -82,7 +82,7 @@ When finished, report with the output of the last run in view:
 - Cases, asserts, failures and skipped (the `Cases: N  Asserts: N  Failures: N  Skipped: N  Errors: N` line), and how many cases are interface cases and how many internal (the `Interface cases: N  internal: N` line).
 - Coverage of the program (paragraphs, statements and branches), what was left unexecuted and why.
 - Each `REVIEW`: what the program does, what was expected and which decision is left for a person.
-- What could not be tested (for example, SQL without a precompiler or a paragraph with `NEXT SENTENCE`).
+- What could not be tested (for example, a paragraph with `NEXT SENTENCE`, or an external suite that calls a program with `EXEC SQL` on a profile without a precompiler).
 
 ## Other useful commands
 
