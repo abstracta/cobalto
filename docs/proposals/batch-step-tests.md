@@ -81,7 +81,8 @@ MOCK FILE file-name FROM [BINARY] 'path' [RECORD n]
 ```
 
 - **What it does.** It is a one-line `MOCK FILE`, with no `END-MOCK` and no `ON` blocks. It replaces the `OPEN`, `READ` and `CLOSE` of the file with reads of the fixture. Each `READ` delivers the next record into the record of the `FD`, and then the existing mock logic takes over: `INTO`, `FILE STATUS` and the original `AT END` or `NOT AT END` branch (design.md, 6.3). `CBLT-READ-COUNT` and `VERIFY READ` count as they do today.
-- **Which name.** The file is named by its `SELECT` name, as every `MOCK FILE` is today, not by its DD or `ASSIGN` name. In the copy the program's own binding is never used, so the `SELECT` name is the only key that is certain. Accepting the `ASSIGN` target as well (`MOCK FILE 'LOANIN' FROM ...`) would need parser work, since the parser does not record that target today. The question is open (section 10). In the step mode of section 3.3, the DD or `ASSIGN` name is the natural key.
+- **Which name.** The file is named by its `SELECT` name, as every `MOCK FILE` is today, not by its DD or `ASSIGN` name. In the copy the program's own binding is never used, so the `SELECT` name is the only key that is certain. The `ASSIGN` target is not a second key: it takes many forms (a literal, a word, a `UT-S-` prefix that only some dialects remove (appendix A.2), a path, or `ASSIGN USING` a data item with no fixed name), two `SELECT`s can share one, and `VERIFY READ` keeps the `SELECT` name anyway. In the step mode of section 3.3, the DD or `ASSIGN` name is the natural key.
+- **A bridge to the job.** People who know the job better than the program think in DD names, so phase 1 records the `ASSIGN` target of each `SELECT` and uses it in two places. When a `MOCK FILE` or an `EXPECT FILE` names a file that is not a `SELECT` but is the `ASSIGN` target of one, `E403` says so: `LOANIN is the ASSIGN target of LOAN-FILE; use LOAN-FILE`. It removes the `UT-S-` prefix as the dialect of the profile does, and lists every `SELECT` when more than one matches. The console and the diff also show the target next to the file, as in `DEBIT-FILE (ASSIGN "build/debits.dat")`. Either way the target is only a hint and a label: it never decides which file a statement mocks or captures.
 - **Where it goes.** It is valid wherever `MOCK` is: in a `TESTCASE`, or in `BEFORE-EACH` for every case. A `MOCK FILE` declared later in the case, of either form, replaces it for that case, as mocks do today.
 - **Which files.** In phase 1, a sequential file that the program opens `INPUT`. Any other organization or open mode is a new error (section 7).
 - **The path.** It is relative to the project folder, like `sources` in `cblt.json`.
@@ -316,7 +317,7 @@ The prefix lives only in the capture, which the CLI reads and never shows as it 
 
 **In `results.json`**, an assert that comes from an `EXPECT FILE` gains a `file_compare` object:
 
-- `file`, `golden` and `record_length`;
+- `file`, `assign` (the `ASSIGN` target, or null when it has no fixed name), `golden` and `record_length`;
 - `records_expected` and `records_actual`;
 - `changed`, `missing` and `extra`, the counts of the aligned diff, or `differing_records` when the diff is positional;
 - `first`, with the record and the column of the first difference;
@@ -437,7 +438,7 @@ The same setting should also decide how the CLI shows the actual values that the
 
 ## 7. New messages
 
-These are tentative codes. Each would get a scenario in `tests/cli/selftest.py` and a line in the "Output" section of the reference.
+These are tentative codes, the next free ones on `main` when this was written (`W309` to `W311` were taken by the work on #40 and #44). Each would get a scenario in `tests/cli/selftest.py` and a line in the "Output" section of the reference. `E403` keeps its code and gains the hint of section 2.1.
 
 | Code | When |
 |---|---|
@@ -446,8 +447,8 @@ These are tentative codes. Each would get a scenario in `tests/cli/selftest.py` 
 | `E410` | A data file does not fit the record: a line longer than the record, a size that is not a multiple of it, a character that the profile's `data_encoding` cannot hold. With the file and the line |
 | `E411` | `FROM`, `MATCH` or `EMPTY` on an organization or open mode the current phase does not support |
 | `E412` | A run needs more data files than the limit: `a run needs {n} data files and the limit is {max}`. Split it with `--filter` |
-| `W309` | `--update-golden` rewrote a golden file (one per file) |
-| `W310` | An `EXPECT FILE` failed and its capture is not on this machine: only the first difference is shown |
+| `W312` | `--update-golden` rewrote a golden file (one per file) |
+| `W313` | An `EXPECT FILE` failed and its capture is not on this machine: only the first difference is shown |
 
 ## 8. What is not verified, by compiler
 
@@ -470,7 +471,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 1. **Phase 1, local GnuCOBOL and `remote-sim`.**
    - In the DSL: `MOCK FILE ... FROM`, `EXPECT FILE ... TO MATCH` and `EXPECT FILE ... TO BE EMPTY`.
    - In the generated copy: the `SELECT`s, `FD`s, captures with the number of the `WRITE` in each record, the comparison, the open-state tracking, and captures that stop at the first stop.
-   - In the CLI: the layout calculator, the check and conversion of data files through `data_encoding`, the bindings through `DD_`, the field diff, `--update-golden`, and the messages of section 7.
+   - In the CLI: the `ASSIGN` target of each `SELECT` in the parser, with the hint in `E403`, the layout calculator, the check and conversion of data files through `data_encoding`, the bindings through `DD_`, the field diff, `--update-golden`, and the messages of section 7.
    - Tests: unit tests per module, scenarios per code, the dialect check on a copy with generated files, and an interface case of `LOANBTCH.cblt` rewritten with a fixture and golden files. A `CHANGELOG.md` entry.
 2. **Phase 2.** Variable-length records. Staging and binding of data files on OpenVMS, verified on a real host. Bringing captures back from remote hosts for the diff and for `--update-golden`, also on the manual path. The `{profile}` placeholder in paths.
 3. **Phase 3.** Indexed and relative files, and files updated in place, through alternative B. Typed fixtures.
@@ -485,7 +486,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 5. **Remote updates.** Decided: yes, in phase 2, for text and `BINARY` golden files, also on the manual path, with a `{profile}` placeholder in paths for data that depends on the host (sections 2.4 and 2.5).
 6. **Which `WRITE` wrote a record.** Decided: in phase 1, each captured record starts with 5 digits that number its `WRITE`, so the diff names one layout and the statement, with its file and line (section 4.5).
 7. **Limits.** Decided: 9,999 data files per run, no letters. A run over the limit stops with `E412` before it starts, with the limit as a parameter so a z/OS profile can lower it later, and bindings use relative paths (section 5.1).
-8. **Naming a file by its DD or `ASSIGN` name.** Should `MOCK FILE` and `EXPECT FILE` also accept the `ASSIGN` target (`'LOANIN'`) next to the `SELECT` name, for people who know the job better than the program?
+8. **Naming a file by its DD or `ASSIGN` name.** Decided: the `SELECT` name stays the only key. The `ASSIGN` target is recorded for a hint in `E403` and a label in the console, the diff and `results.json` (section 2.1).
 9. **A stop that ends `RUN`.** After a `STOP RUN` in a performed paragraph, the copy keeps running the caller (appendix A.8). #36 gives back the return code of the first stop, and this proposal makes captures stop there, but the counters and `VERIFY STOP` still see what ran after it. Is it worth an issue of its own to make a stop end `RUN` for every suite, given the reasons design.md (6.4) gives for the guard per paragraph?
 
 ## Appendix A. Experiments
