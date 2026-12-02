@@ -216,6 +216,52 @@ SUITE_READONLY = """\
 """
 
 
+# Performs a paragraph WS-LIMIT times, for the VERIFY counters.
+TICKER = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. TICKER.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-N                      PIC 9(9) VALUE 0.
+       01  WS-LIMIT                  PIC 9(9) VALUE 0.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           PERFORM 1000-TICK WS-LIMIT TIMES
+           GOBACK.
+       1000-TICK.
+           ADD 1 TO WS-N.
+"""
+
+# CBLT-HIT(1) is the counter of 1000-TICK, the only target the suite
+# verifies; a test of Cobalto may set it, a suite of a program should not.
+SUITE_TICKER = """\
+       TESTSUITE TSTTICK 'VERIFY counters'
+       PROGRAM TICKER
+
+       TESTCASE '100,000 ticks: NEVER HAPPENED fails'
+           MOVE 100000 TO WS-LIMIT
+           RUN
+           VERIFY PARAGRAPH 1000-TICK NEVER HAPPENED
+
+       TESTCASE '100,001 ticks: HAPPENED 100001 TIMES passes'
+           MOVE 100001 TO WS-LIMIT
+           RUN
+           VERIFY PARAGRAPH 1000-TICK HAPPENED 100001 TIMES
+
+       TESTCASE 'full counter: the largest exact count fails'
+           MOVE 999999998 TO CBLT-HIT(1)
+           MOVE 2 TO WS-LIMIT
+           RUN
+           VERIFY PARAGRAPH 1000-TICK HAPPENED 999999998 TIMES
+
+       TESTCASE 'full counter: AT LEAST the largest count passes'
+           MOVE 999999998 TO CBLT-HIT(1)
+           MOVE 2 TO WS-LIMIT
+           RUN
+           VERIFY PARAGRAPH 1000-TICK HAPPENED AT LEAST 999999998 TIMES
+"""
+
+
 def suite_in(cases, head="       PROGRAM CALC\n"):
     return "       TESTSUITE TSTCALCI 'Addition from the inside'\n" + head + "\n" + cases
 
@@ -529,6 +575,19 @@ def fell_off(p):
 def mock_read(p):
     p.write("src/READONLY.cbl", READONLY)
     p.write("tests/READONLY.cblt", SUITE_READONLY)
+
+
+@scenario("VERIFY-COUNT", "a VERIFY counter goes past 99,999 without wrapping to zero, and a full counter "
+          "stays full: only AT LEAST passes on it", rc=1,
+          expect=("FAIL  100,000 ticks: NEVER HAPPENED fails", "expected [0.000] actual [100000.000]",
+                  "PASS  100,001 ticks: HAPPENED 100001 TIMES passes",
+                  "FAIL  full counter: the largest exact count fails",
+                  "expected [999999998.000] actual [999999999.000]",
+                  "PASS  full counter: AT LEAST the largest count passes",
+                  "Cases: 4  Asserts: 4  Failures: 2  Skipped: 0  Errors: 0"))
+def verify_count(p):
+    p.write("src/TICKER.cbl", TICKER)
+    p.write("tests/TICKER.cblt", SUITE_TICKER)
 
 
 ACCTRC = """\
@@ -979,6 +1038,22 @@ def e200_not(p):
     p.write("tests/CALC.cblt", SUITE_EXT.replace("EXPECT WS-SUM TO BE NUMERIC 5", "EXPECT WS-SUM NOT TO BE NUMERIC 9"))
 
 
+@scenario("E200-COUNT", "a VERIFY count above what a counter holds is an error, not a check that passes "
+          "with the count cut to fit", rc=2,
+          expect=("CBLT-E200", "tests/TICKER.cblt:6",
+                  "the count 1000000000000001 is above 999999998, the largest count a VERIFY can check"))
+def e200_count(p):
+    p.write("src/TICKER.cbl", TICKER)
+    p.write("tests/TICKER.cblt", """\
+       TESTSUITE TSTTICK 'VERIFY counters'
+       PROGRAM TICKER
+       TESTCASE 'one tick'
+           MOVE 1 TO WS-LIMIT
+           RUN
+           VERIFY PARAGRAPH 1000-TICK HAPPENED AT LEAST 1000000000000001 TIMES
+""")
+
+
 @scenario("E200-SUITE", "file without TESTSUITE", rc=2, expect=("CBLT-E200", "TESTSUITE is missing"))
 def e200_suite(p):
     base_project(p)
@@ -1213,6 +1288,106 @@ def w304(p):
            PERFORM 4000-INC
            EXPECT WS-COUNT TO BE NUMERIC 1
 """))
+
+
+# --- embedded SQL without a precompiler ("exec_sql": "mock") --------------
+# The programs and suites are in tests/fixtures/sql: an account debit that
+# commits or rolls back, and a cursor with EXEC SQL WHENEVER.
+SQL_FIXTURES = os.path.join(os.path.dirname(HERE), "fixtures", "sql")
+
+
+def sql_fixture(p, *names):
+    for rel in names or ("src/ACCTUPD.cbl", "src/DCLACCT.cpy", "src/ACCTLIST.cbl",
+                         "tests/ACCTUPD.cblt", "tests/ACCTLIST.cblt"):
+        with open(os.path.join(SQL_FIXTURES, rel), encoding="utf-8") as fh:
+            p.write(rel, fh.read())
+
+
+def code_with_exec_sql(folder):
+    """Lines of the COBOL generated in folder that still have EXEC SQL in
+    their code (not in a comment)."""
+    found = []
+    for name in sorted(os.listdir(folder)):
+        if name.endswith(".cbl"):
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                found += [f"{name}: {ln.strip()}" for ln in fh
+                          if len(ln) > 7 and ln[6] not in "*/" and "EXEC SQL" in ln.upper()]
+    return found
+
+
+@scenario("OK-SQL", "embedded SQL with no precompiler and no database: rollback on -911, commit, cursor, WHENEVER",
+          args=("test", "--coverage"), rc=0,
+          expect=("CBLT-W309", "PASS  a deadlock on the update rolls back and returns 12",
+                  "PASS  a successful update commits", "PASS  counts the rows of the cursor",
+                  "PASS  an error on the fetch goes to the error routine", "src/ACCTUPD.cbl  (ACCTUPD)",
+                  "Cases: 5  Asserts: 16  Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("CBLT-E", "CBLT-W310"))
+def ok_sql(p):
+    """The original programs are left out of the build (W309) and no
+    generated source keeps an EXEC SQL: nothing needs a precompiler."""
+    sql_fixture(p)
+    r = subprocess.run([*CLI, "test", "--generate-only"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    left = code_with_exec_sql(os.path.join(p.root, "build"))
+    assert not left, left
+
+
+@scenario("W309", "a program with EXEC SQL no longer breaks the build of the other suites, --filter included",
+          args=("test", "--filter", "TSTCALC"), rc=0,
+          expect=("CBLT-W309", "src/ACCTUPD.cbl", "Suites: TSTCALC\n",
+                  "Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0"))
+def w309(p):
+    base_project(p)
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
+
+
+@scenario("W310", "an SQL statement reached with no MOCK SQL fails its case and ends it; a cursor loop does not hang",
+          rc=1,
+          expect=("CBLT-W310", "TSTLIST, test case 'the fetch has no mock'", "ACCTLIST.cbl:", "FETCH C1 INTO :WS-ID",
+                  "FAIL  the fetch has no mock", "expected [a MOCK SQL for this statement]",
+                  "PASS  the next case runs", "Cases: 2  Asserts: 2  Failures: 1  Skipped: 0  Errors: 0"))
+def w310(p):
+    sql_fixture(p, "src/ACCTLIST.cbl")
+    p.write("tests/ACCTLIST.cblt", """\
+       TESTSUITE TSTLIST 'A cursor with one mock missing'
+       PROGRAM ACCTLIST
+
+       TESTCASE 'the fetch has no mock'
+           MOCK SQL 'OPEN C1'
+           END-MOCK
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 0
+
+       TESTCASE 'the next case runs'
+           MOCK SQL
+           END-MOCK
+           MOCK SQL 'FETCH'
+               MOVE 100 TO SQLCODE
+           END-MOCK
+           RUN
+           VERIFY SQL 'CLOSE C1' HAPPENED ONCE
+""")
+
+
+@scenario("E107", "a profile whose exec_sql is neither precompiler nor mock", rc=2,
+          expect=("CBLT-E107", "'typo'", "'mok'", "precompiler, mock"))
+def e107(p):
+    base_project(p)
+    p.profile_from("typo", "gnucobol", exec_sql="mok")
+    p.config(lambda cfg: cfg.update(profile="typo"))
+
+
+@scenario("SQL-PRECOMP", "with \"exec_sql\": \"precompiler\" the copy keeps EXEC SQL for the site's precompiler",
+          args=("test", "--generate-only"), rc=0, absent=("CBLT-W309", "CBLT-E"))
+def sql_precomp(p):
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy", "tests/ACCTUPD.cblt")
+    p.profile_from("db2", "gnucobol", exec_sql="precompiler")
+    p.config(lambda cfg: cfg.update(profile="db2"))
+    r = subprocess.run([*CLI, "test", "--generate-only"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    left = code_with_exec_sql(os.path.join(p.root, "build"))
+    assert any("EXEC SQL INCLUDE SQLCA END-EXEC" in x for x in left), left
+    assert any("EXEC SQL ROLLBACK END-EXEC" in x for x in left), left
 
 
 @scenario("W305", "source with two programs: not instrumented for coverage", args=("test", "--coverage"), rc=0,

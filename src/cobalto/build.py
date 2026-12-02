@@ -5,8 +5,8 @@ import re
 
 from . import coverage as covmod
 from . import inprog
-from .cobparse import detect_format
-from .config import copy_dirs_of
+from .cobparse import detect_format, has_exec_sql
+from .config import EXEC_SQL_MODES, copy_dirs_of
 from .driver import driver_source
 from .dsl import QUOTED, DslError, gen_suite, mentions_return_code, parse_dsl
 from .messages import CobaltoError, warn
@@ -114,14 +114,28 @@ def resolve_program(spec, cfg, suite_file):
     raise CobaltoError("E400", name=name, file=suite_file, patterns=cfg["sources"])
 
 
-def gen_inprogram(s, cfg, coverage, gen):
+def gen_inprogram(s, cfg, coverage, gen, exec_sql=EXEC_SQL_MODES[0]):
     """In-program copy of the program under test with the suite injected."""
     prog_path = resolve_program(s.program, cfg, s.file)
-    w, plan = inprog.generate(s, prog_path, copy_dirs_of(cfg), with_coverage=coverage)
+    w, plan = inprog.generate(s, prog_path, copy_dirs_of(cfg), with_coverage=coverage, exec_sql=exec_sql)
     gen.inprog[s.id] = os.path.basename(prog_path)
     if plan is not None:
         gen.cov_map.setdefault(plan.name, plan.to_json(prog_path))
     return w
+
+
+def without_exec_sql(sources):
+    """The sources a build with no SQL precompiler can compile. A program with
+    EXEC SQL is left out, with a warning: compiling it would fail and take
+    every suite of the project down with it. Its in-program suites still
+    work, because their copy has no EXEC SQL left."""
+    out = []
+    for src in sources:
+        if has_exec_sql(src):
+            warn("W309", program=src)
+        else:
+            out.append(src)
+    return out
 
 
 def instrument_sources(cfg, sources, gen):
@@ -154,6 +168,7 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
     whose id contains that text. Returns a Generated."""
     build = cfg["build"]
     os.makedirs(build, exist_ok=True)
+    exec_sql = prof.get("exec_sql", EXEC_SQL_MODES[0])
     gen = Generated()
     sources_rc = None                   # computed for the first external suite
     for f in expand(cfg["tests"]):
@@ -163,7 +178,7 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
         try:
             s = parse_dsl(f)
             if s.program:
-                w = gen_inprogram(s, cfg, coverage, gen)
+                w = gen_inprogram(s, cfg, coverage, gen, exec_sql)
             else:
                 if sources_rc is None:
                     sources_rc = sources_use_return_code(expand(cfg["sources"]))
@@ -197,6 +212,8 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
     if not gen.suites:
         raise CobaltoError("E100", patterns=cfg["tests"])
     gen.sources = expand(cfg["sources"])
+    if exec_sql == "mock":
+        gen.sources = without_exec_sql(gen.sources)
     if coverage:
         gen.sources = instrument_sources(cfg, gen.sources, gen)
     gen.driver = os.path.join(build, "CBLTDRV.cbl")

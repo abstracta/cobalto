@@ -1,7 +1,9 @@
-# Cobalto's own tests on every push and pull request.
-#   cli:       the layers of tests/run.py with GnuCOBOL, on Linux and macOS,
-#              with the oldest Python supported and a current one; then the
-#              package installed with pip and run as a command.
+# Cobalto's own tests on every push to main, every pull request and every
+# release tag of the CLI (vX.Y.Z).
+#   cli:       the layers of tests/run.py with GnuCOBOL, on Linux with the
+#              oldest Python supported and a current one; then the package
+#              installed with pip and run as a command. macOS runners are
+#              scarce, so the macOS leg runs on release tags only.
 #   extension: lint, unit tests and packaging of the VS Code extension.
 # The checks that need a debugger or VS Code itself are run by hand; the
 # vscode-cobalto/DEVELOPMENT.md describes them.
@@ -10,6 +12,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v[0-9]*"]
   pull_request:
 
 permissions:
@@ -26,10 +29,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-24.04, python: "3.9" }
-          - { os: ubuntu-24.04, python: "3.13" }
-          - { os: macos-15, python: "3.13" }
+        os: [ubuntu-24.04]
+        python: ["3.9", "3.13"]
+        # the macOS leg is added on release tags only
+        include: ${{ fromJSON(github.ref_type == 'tag' && '[{"os":"macos-15","python":"3.13"}]' || '[]') }}
     steps:
       - uses: actions/checkout@v7
         with:

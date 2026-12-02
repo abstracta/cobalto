@@ -14,6 +14,12 @@ MOCK_ON_RE = re.compile(r"^(READ|WRITE|REWRITE|DELETE|START|OPEN|CLOSE)(\s+AT\s+
 CLOCK_RE = re.compile(r"^\s*(DATE|DAY|TIME|DAY-OF-WEEK)(?:\s+(YYYYMMDD|YYYYDDD))?\s+('[^']*'|\"[^\"]*\")\s*$", re.I)
 VERIFY_KINDS = ("PARAGRAPH", "CALL", "READ", "WRITE", "REWRITE", "DELETE", "START", "OPEN", "CLOSE", "SQL", "CLOCK", "STOP")
 NO_NAME_KINDS = ("SQL", "CLOCK", "STOP")
+# The VERIFY counters of the in-program copy are PIC 9(COUNTER_DIGITS) and
+# stop at their largest value instead of wrapping to zero. A stopped
+# counter means "at least that many", so the largest count a VERIFY
+# accepts is one below it: no accepted count can match a stopped counter.
+COUNTER_DIGITS = 9
+MAX_VERIFY_COUNT = 10 ** COUNTER_DIGITS - 2
 COMMENT = re.compile(r"^(\s{6}\*|\s*\*>)")
 LIT = r"""('(?:[^']|'')*'|"(?:[^"]|"")*")"""
 QUOTED = re.compile(LIT)
@@ -109,12 +115,17 @@ def parse_verify(n, rest):
     toks = rest.split()
     if not toks or toks[0].upper() not in VERIFY_KINDS:
         raise DslError(n, "VERIFY needs PARAGRAPH, CALL, READ, WRITE, REWRITE, DELETE, START, OPEN, CLOSE, SQL, CLOCK or STOP")
-    kind, i, name = toks[0].upper(), 1, None
-    if len(toks) > 1 and not (kind in NO_NAME_KINDS and toks[1].upper() in ("NEVER", "HAPPENED")):
-        name, i = toks[1], 2
+    kind, name = toks[0].upper(), None
+    after = rest.strip()[len(toks[0]):].strip()
+    quoted = re.match(r"""^('[^']*'|"[^"]*")(.*)$""", after)
+    if quoted:
+        # a literal can hold spaces: VERIFY SQL 'UPDATE ACCOUNT' ...
+        name, after = quoted.group(1), quoted.group(2)
+    elif len(toks) > 1 and not (kind in NO_NAME_KINDS and toks[1].upper() in ("NEVER", "HAPPENED")):
+        name, after = toks[1], " ".join(toks[2:])
     if name is None and kind not in NO_NAME_KINDS:
         raise DslError(n, f"VERIFY {kind} needs a name")
-    tail = " ".join(toks[i:]).upper()
+    tail = " ".join(after.split()).upper()
     pats = [(r"^NEVER HAPPENED$", "exact", 0), (r"^HAPPENED ONCE$", "exact", 1),
             (r"^HAPPENED (\d+) TIMES?$", "exact", None),
             (r"^HAPPENED AT LEAST (\d+) TIMES?$", "atleast", None),
@@ -122,8 +133,11 @@ def parse_verify(n, rest):
     for pat, mode, cnt in pats:
         m = re.match(pat, tail)
         if m:
-            return Verify(kind=kind, name=name or "", mode=mode, line=n, text=rest,
-                          count=cnt if cnt is not None else int(m.group(1)))
+            count = cnt if cnt is not None else int(m.group(1))
+            if count > MAX_VERIFY_COUNT:
+                raise DslError(n, f"VERIFY: the count {count} is above {MAX_VERIFY_COUNT}, "
+                                  "the largest count a VERIFY can check")
+            return Verify(kind=kind, name=name or "", mode=mode, line=n, text=rest, count=count)
     raise DslError(n, "VERIFY: expected NEVER HAPPENED, HAPPENED ONCE, HAPPENED n TIMES, "
                       "HAPPENED AT LEAST n TIMES or HAPPENED NO MORE THAN n TIMES")
 

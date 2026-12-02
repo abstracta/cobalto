@@ -1593,5 +1593,132 @@ class ExampleProgramsTest(unittest.TestCase):
         self.assertIn('"hello, world. this is not a final period"', [t.text for t in prog.tokens if t.kind == "lit"])
 
 
+class SqlWithoutPrecompilerTest(TempDirTestCase):
+    """Program(..., sql_stub=True): the declarations of embedded SQL resolved
+    the way a precompiler would, for a profile with "exec_sql": "mock"."""
+
+    DCLGEN = """
+        * Synthetic DCLGEN-style member.
+            EXEC SQL DECLARE ACCOUNT TABLE
+              ( ACC_ID     CHAR(10) NOT NULL ) END-EXEC.
+        01  DCLACCOUNT.
+            05  ACC-ID                PIC X(10).
+    """
+
+    def stub(self, data, procedure="MAIN-PARA.\n    GOBACK.", copy_dirs=None):
+        path, source = self.write_cobol(support.program_text(procedure, data=data))
+        return Program(path, copy_dirs, sql_stub=True), source
+
+    def names(self, prog):
+        return [d.name for d in prog.data_items]
+
+    def test_include_sqlca_becomes_an_sqlca_with_the_standard_names(self):
+        prog, src = self.stub("    EXEC SQL INCLUDE SQLCA END-EXEC.")
+        names = self.names(prog)
+        for name in ("SQLCA", "SQLCAID", "SQLCABC", "SQLCODE", "SQLERRM", "SQLERRML", "SQLERRMC", "SQLERRP",
+                     "SQLERRD", "SQLWARN", "SQLWARN0", "SQLWARN7", "SQLWARN8", "SQLWARNA", "SQLSTATE"):
+            self.assertIn(name, names)
+        sqlca = [ln for ln in prog.lines if "SQL" in ln.text and ln.kind == "code"]
+        self.assertEqual({ln.origin for ln in sqlca}, {(prog.path, line_of(src, "INCLUDE SQLCA"))})
+
+    def test_sqlca_takes_136_bytes(self):
+        sizes = {"X": 1, "X(8)": 8, "X(70)": 70, "X(5)": 5, "S9(9) COMP": 4, "S9(4) COMP": 2}
+        total = 0
+        for line in cobparse.SQLCA_LINES:
+            if " PIC " not in line:
+                continue
+            pic = line.split(" PIC ")[1].split(" VALUE")[0].replace(" OCCURS 6 TIMES", "").rstrip(".")
+            total += sizes[pic] * (6 if "OCCURS 6" in line else 1)
+        self.assertEqual(total, 136)
+
+    def test_include_of_a_member_is_expanded_like_a_copy_without_its_declare_table(self):
+        self.write("DCLACCT.cpy", fixed(self.DCLGEN))
+        prog, _ = self.stub("""
+                EXEC SQL
+                    INCLUDE DCLACCT
+                END-EXEC.
+            01  WS-LAST                   PIC X.
+        """)
+        self.assertEqual(self.names(prog), ["DCLACCOUNT", "ACC-ID", "WS-LAST"])
+        self.assertFalse(any("EXEC" in ln.text.upper() for ln in prog.lines if ln.kind == "code"))
+
+    def test_member_is_searched_in_the_copy_dirs(self):
+        self.write("copylib/DCLACCT.cpy", fixed(self.DCLGEN))
+        prog, _ = self.stub("    EXEC SQL INCLUDE DCLACCT END-EXEC.", copy_dirs=[os.path.join(self.tmp, "copylib")])
+        self.assertIn("ACC-ID", self.names(prog))
+
+    def test_missing_member_is_a_parse_error_that_names_it(self):
+        with self.assertRaises(ParseError) as caught:
+            self.stub("    EXEC SQL INCLUDE NOSUCH END-EXEC.")
+        self.assertIn("NOSUCH", str(caught.exception))
+
+    def test_declare_section_and_cursor_in_working_storage_are_left_out(self):
+        prog, _ = self.stub("""
+                EXEC SQL BEGIN DECLARE SECTION END-EXEC.
+            01  WS-ID                     PIC X(10).
+                EXEC SQL END DECLARE SECTION END-EXEC.
+                EXEC SQL DECLARE C1 CURSOR FOR
+                    SELECT ACC_ID FROM ACCOUNT
+                END-EXEC.
+            01  WS-LAST                   PIC X.
+        """)
+        self.assertEqual(self.names(prog), ["WS-ID", "WS-LAST"])
+        self.assertFalse(any("EXEC" in ln.text.upper() for ln in prog.lines if ln.kind == "code"))
+
+    def test_statements_of_the_procedure_division_are_left_to_the_rewriter(self):
+        prog, _ = self.stub("    EXEC SQL INCLUDE SQLCA END-EXEC.", procedure="""
+            MAIN-PARA.
+                EXEC SQL DECLARE C2 CURSOR FOR SELECT X FROM T END-EXEC
+                EXEC SQL WHENEVER SQLERROR CONTINUE END-EXEC
+                EXEC SQL COMMIT END-EXEC.
+        """)
+        self.assertEqual([cobparse.sql_verb(t) for _, t in prog.sql_sites()], ["DECLARE", "WHENEVER", "COMMIT"])
+
+    def test_text_after_end_exec_of_a_declaration_is_a_parse_error(self):
+        with self.assertRaises(ParseError) as caught:
+            self.stub("    EXEC SQL INCLUDE SQLCA END-EXEC. 01 WS-X PIC X.")
+        self.assertIn("END-EXEC", str(caught.exception))
+
+    def test_without_sql_stub_nothing_changes(self):
+        path, _ = self.write_cobol(support.program_text("MAIN-PARA.\n    GOBACK.",
+                                                        data="    EXEC SQL INCLUDE SQLCA END-EXEC."))
+        prog = Program(path)
+        self.assertNotIn("SQLCODE", self.names(prog))
+        self.assertTrue(any("INCLUDE SQLCA" in ln.text for ln in prog.lines))
+
+    def test_sql_verb_and_declarations(self):
+        self.assertEqual(cobparse.sql_verb("  begin declare section"), "BEGIN DECLARE")
+        self.assertEqual(cobparse.sql_verb("END DECLARE SECTION"), "END DECLARE")
+        self.assertEqual(cobparse.sql_verb("UPDATE ACCOUNT SET X = 1"), "UPDATE")
+        for text in ("DECLARE C1 CURSOR FOR SELECT X FROM T", "INCLUDE SQLCA", "WHENEVER NOT FOUND CONTINUE",
+                     "BEGIN DECLARE SECTION"):
+            self.assertTrue(cobparse.sql_is_declaration(text), text)
+        for text in ("OPEN C1", "FETCH C1 INTO :X", "COMMIT", "SELECT X INTO :Y FROM T"):
+            self.assertFalse(cobparse.sql_is_declaration(text), text)
+
+
+class HasExecSqlTest(TempDirTestCase):
+    def has(self, procedure):
+        path, _ = self.write_cobol(support.program_text(procedure))
+        return cobparse.has_exec_sql(path)
+
+    def test_statement_in_the_code(self):
+        self.assertTrue(self.has("MAIN-PARA.\n    EXEC SQL COMMIT END-EXEC."))
+
+    def test_exec_and_sql_on_different_lines(self):
+        self.assertTrue(self.has("MAIN-PARA.\n    EXEC\n      SQL COMMIT END-EXEC."))
+
+    def test_comment_and_literal_do_not_count(self):
+        self.assertFalse(self.has("""
+            MAIN-PARA.
+            *    EXEC SQL COMMIT END-EXEC.
+                DISPLAY "EXEC SQL IS NOT HERE"
+                GOBACK.
+        """))
+
+    def test_exec_cics_is_not_sql(self):
+        self.assertFalse(self.has("MAIN-PARA.\n    EXEC CICS RETURN END-EXEC."))
+
+
 if __name__ == "__main__":
     unittest.main()

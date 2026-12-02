@@ -333,6 +333,22 @@ class BuildRunTest(unittest.TestCase):
         run = self.run_model(RATES[:-1] + ["E|TSTRATES|00010|00003"])
         self.assertEqual((run["totals"]["failed_asserts"], run["suites"][0]["unlogged_failures"]), (3, 2))
 
+    def test_sql_reached_without_a_mock_is_warning_w310(self):
+        records = ["T|TSTACCT", case_record("debit without its mocks"),
+                   assert_record("F", 1, "EQ", "a MOCK SQL for this statement", "UPDATE ACCOUNT SET ACC_BAL = :WS-NEW",
+                                 "SQL without a MOCK at ACCTUPD.cbl:49"),
+                   case_record("next case"), "E|TSTACCT"]
+        run = self.run_model(records, suites=[SuiteRef("TSTACCT", "tests/ACCTUPD.cblt")])
+        self.assertEqual([w["code"] for w in run["warnings"]], ["CBLT-W310"])
+        message = run["warnings"][0]["message"]
+        for part in ("TSTACCT", "'debit without its mocks'", "ACCTUPD.cbl:49", "UPDATE ACCOUNT SET ACC_BAL = :WS-NEW"):
+            self.assertIn(part, message)
+        self.assertEqual([c["status"] for c in run["suites"][0]["cases"]], ["failed", "passed"])
+        self.assertFalse(run["ok"])
+
+    def test_an_ordinary_failure_is_not_w310(self):
+        self.assertEqual(self.run_model()["warnings"], [])
+
     def test_suite_without_declared_cases_gets_one_implicit_case(self):
         records = ["T|TSTOLD", "E|TSTOLD"]
         run = self.run_model(records, suites=[SuiteRef("TSTOLD", "tests/TSTOLD.cbl")],

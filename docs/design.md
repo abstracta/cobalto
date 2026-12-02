@@ -186,6 +186,8 @@ Each mocked target (a paragraph, a called program, a file, an SQL statement, the
 
 ```cobol
            ADD 1 TO CBLT-HIT(c)
+               ON SIZE ERROR CONTINUE
+           END-ADD
            EVALUATE CBLT-MODE(m)
            WHEN 1
                <the code of mock variant 1>
@@ -196,14 +198,14 @@ Each mocked target (a paragraph, a called program, a file, an SQL statement, the
 
 A reset paragraph clears every mode and counter before each test case, and the case sets the modes of the mocks it declares. So a mock lives only in its test case, and the original code is still there for the others. This was the main design choice of the mode: with mocks applied once for a whole suite, testing the real paragraph and a replaced one would need two suites.
 
-`VERIFY` expands to the existing numeric asserts on the hit counters. A target that only has a `VERIFY` gets a counter and no `EVALUATE`.
+`VERIFY` expands to the existing numeric asserts on the hit counters. A target that only has a `VERIFY` gets a counter and no `EVALUATE`. A counter is `PIC 9(9)`, and `ON SIZE ERROR` keeps it at 999,999,999 instead of letting it wrap to zero, which would make `NEVER HAPPENED` pass. The parser accepts counts up to 999,999,998, so a full counter fails every `VERIFY` it could otherwise pass.
 
 By kind of target:
 
 - **Paragraph.** The header stays, and the original body goes into the `WHEN OTHER` without its periods. Every statement that relied on a period to end (an `IF` without `END-IF`, a `READ ... AT END` without `END-READ`) gets its terminator inserted, innermost first. This is the most delicate rewrite in the tool, because it depends on the parser nesting statements exactly as the compiler does. `NEXT SENTENCE` changes meaning once the periods are gone, so a paragraph that uses it cannot be mocked (`CBLT-E405`).
 - **`CALL`.** The variant is the mock's code followed by the body of the original `NOT ON EXCEPTION`. Static and dynamic calls are both matched.
 - **File.** A mocked `READ` runs the mock's `ON READ` block, which fills the record, and then sets the `FILE STATUS` and takes the original `AT END` or `NOT AT END` branch. `WRITE`, `REWRITE`, `DELETE` and `START` work the same way. `OPEN` and `CLOSE` are split into one statement per file, so that one file of a multi-file `OPEN` can be mocked and another left real.
-- **SQL.** The variant replaces an `EXEC SQL` statement. The original is kept verbatim in the `WHEN OTHER`.
+- **SQL.** The variant replaces an `EXEC SQL` statement. With a precompiler, the original is kept verbatim in the `WHEN OTHER`. Without one (profile field `"exec_sql": "mock"`), the copy carries no `EXEC SQL` at all: `INCLUDE SQLCA` becomes an `SQLCA` written by Cobalto, `INCLUDE member` is read as a `COPY`, declarations become `CONTINUE` or disappear, each variant starts from the `SQLCA` of a successful statement, `WHENEVER` is checked after each mocked statement, and the `WHEN OTHER` is a failed assert that ends the case, the same way falling off the end does (6.4). A case that reaches a statement nobody mocked fails; it never passes because the statement did nothing. When several targets cover one statement (a catch-all `MOCK SQL` and a `VERIFY SQL 'COMMIT'`), every one of them counts it, and the most specific mock applies.
 - **Clock.** `ACCEPT ... FROM DATE`, `DAY`, `DAY-OF-WEEK` and `TIME` become a `MOVE` of the literal the mock declares.
 
 ### 6.4 Running the whole program: stops, `RUN` and falling off the end
@@ -227,7 +229,7 @@ Cobalto classifies each test case and reports the kind in the console, in JUnit 
 - Sections cannot be mock targets, only paragraphs.
 - There are no transitive mocks: a `CALL` inside program B cannot be mocked while testing A. B gets its own suite.
 - A mocked indexed `READ` behaves like a sequential one. `SORT` input and output procedures (`RETURN`, `RELEASE`) are not mockable.
-- `MOCK SQL` leaves the original `EXEC SQL` in the copy, so the copy still goes through the site's precompiler.
+- With a precompiler, `MOCK SQL` leaves the original `EXEC SQL` in the copy, so the copy still goes through the site's precompiler. Without one, the original program is left out of the build (`CBLT-W309`) because no compiler would accept it, and only in-program suites can test it. Whether a precompiler exists is a fact of the environment, so it is a field of the profile, like the compile command, and not a flag that every run would have to repeat.
 
 ## 7. Portable coverage
 
@@ -314,7 +316,7 @@ Where Cobalto chose differently, as that project stood when it was studied in No
 
 - The rewriter lives in the CLI, on top of a parser, instead of in a precompiler written in COBOL. That is what allows multi-line statements, `READ INTO` and `WRITE FROM`, and inserted terminators.
 - A mock is active per test case, not for the whole suite.
-- The original statement stays in the copy even where a mock exists.
+- The original statement stays in the copy even where a mock exists, except embedded SQL on a profile with no precompiler, where it could not be compiled.
 - A test case, not an assert, is the unit reported, and reports are written for CI.
 - Mocks cover `EXEC SQL` and the clock as well as paragraphs, calls and files.
 

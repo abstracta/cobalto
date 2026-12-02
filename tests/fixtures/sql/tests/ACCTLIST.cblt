@@ -1,0 +1,35 @@
+       TESTSUITE TSTLIST 'Cursor and WHENEVER, no database'
+       PROGRAM ACCTLIST
+
+       WORKING-STORAGE SECTION.
+       01  T-FETCHES                 PIC 9(4).
+
+       BEFORE-EACH
+           MOVE 0 TO T-FETCHES
+       END-BEFORE
+
+       TESTCASE 'counts the rows of the cursor'
+           MOCK SQL
+           END-MOCK
+           MOCK SQL 'FETCH C1'
+               ADD 1 TO T-FETCHES
+               IF T-FETCHES > 2
+                   MOVE 100 TO SQLCODE
+               END-IF
+           END-MOCK
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 2
+           VERIFY SQL 'FETCH' HAPPENED 3 TIMES
+           VERIFY SQL 'CLOSE C1' HAPPENED ONCE
+           VERIFY SQL 'ROLLBACK' NEVER HAPPENED
+
+       TESTCASE 'an error on the fetch goes to the error routine'
+           MOCK SQL
+           END-MOCK
+           MOCK SQL 'FETCH C1'
+               MOVE -904 TO SQLCODE
+           END-MOCK
+           PERFORM 0000-MAIN THRU 9000-SQL-ERROR
+           EXPECT WS-RC TO BE NUMERIC 16
+           VERIFY SQL 'ROLLBACK' HAPPENED ONCE
+           VERIFY SQL 'CLOSE C1' NEVER HAPPENED

@@ -1,5 +1,6 @@
 {
   "description": "Simulates the remote host in a local folder with 'sh -c' (no sshd needed). Same mechanics as vms-vsi-cobol. Verified.",
+  "exec_sql": "mock",
   "remote_dir": "build/sim-host",
   "remote": "sh -c",
   "upload": "mkdir -p {remote_dir} && cp {upload_files} {remote_dir}/",
