@@ -69,7 +69,7 @@ Do not modify the program under test to make a case pass, unless the request is 
 - **Mock everything external in every case that goes through it:** files, `CALL` to other programs, `EXEC SQL` and `ACCEPT FROM DATE/TIME`. A `MOCK` applies only to the `TESTCASE` that declares it, or to all of them if it is in `BEFORE-EACH`.
 - **`T-` prefix** on the suite's own fields, without redeclaring fields of the program or using `CBLT-*` names.
 - **State between cases.** In a suite with `PROGRAM`, the program's `WORKING-STORAGE` is not reset between cases: an end-of-file flag or a counter stays as the previous case left it. Initialize them in `BEFORE-EACH`, which does not count for the classification, so the cases remain interface cases.
-- **`RETURN-CODE` is copied as soon as `RUN` returns** to a `T-*` field and is checked on that field. Every `EXPECT` and every `VERIFY` calls the Cobalto library, and that call leaves `RETURN-CODE` at zero.
+- **`RETURN-CODE` is checked directly**, after the `CALL` or the `RUN` that sets it: `EXPECT RETURN-CODE TO BE NUMERIC 12`. The asserts keep its value, and each case starts with zero. After `RUN`, it is the value at the first stop, including the one a `STOP RUN RETURNING x`, `GOBACK GIVING x` or `STOP RUN WITH ERROR STATUS` gives back. With Cobalto 0.8.0, copy it to a `T-*` field as soon as `RUN` returns and check that field: in that version every `EXPECT` and every `VERIFY` leaves it at zero.
 - **Subscripts without a space in `EXPECT`:** `EXPECT T-ID(1) TO BE 'x'`. With the usual COBOL space (`T-ID (1)`) the DSL does not recognize the line.
 - **Called programs.** In an interface case the `CALL` is mocked and what it received is checked; the rule of the called program is protected by its own suite. If it has none, say so in the report.
 - **One case per behavior:** each branch of `IF` and `EVALUATE`, each `AT END` and `INVALID KEY`, the limits of each `PIC` (zero, maximum, empty).
@@ -82,7 +82,7 @@ When finished, report with the output of the last run in view:
 - Cases, asserts, failures and skipped (the `Cases: N  Asserts: N  Failures: N  Skipped: N  Errors: N` line), and how many cases are interface cases and how many internal (the `Interface cases: N  internal: N` line).
 - Coverage of the program (paragraphs, statements and branches), what was left unexecuted and why.
 - Each `REVIEW`: what the program does, what was expected and which decision is left for a person.
-- What could not be tested (for example, SQL without a precompiler or a paragraph with `NEXT SENTENCE`).
+- What could not be tested (for example, a paragraph with `NEXT SENTENCE`, or an external suite that calls a program with `EXEC SQL` on a profile without a precompiler).
 
 ## Other useful commands
 

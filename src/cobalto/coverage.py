@@ -41,6 +41,7 @@ NO_PARA = "(no paragraph)"
 HIT_ITEM = "CBLT-COV-HIT"
 FLUSH_LINES = ['CALL "CBLTCOV" USING CBLT-COV-OP CBLT-COV-PGM',
                '    CBLT-COV-N CBLT-COV-TAB']
+RC_ITEM = "CBLT-COV-RC"
 
 
 class Unit:
@@ -66,8 +67,9 @@ class Branch:
 class Plan:
     """What to insert in the instrumented copy of a program."""
 
-    def __init__(self, prog):
+    def __init__(self, prog, keep_rc=False):
         self.prog = prog
+        self.keep_rc = keep_rc      # the program or its suite uses RETURN-CODE
         self.name = prog.program_id
         self.units = []
         self.branches = []
@@ -111,7 +113,7 @@ class Plan:
             self.units.append(u)
             self.inserts.setdefault(st.start, []).append(f"ADD 1 TO {HIT_ITEM}({u.idx})")
             if (st.verb == "EXIT" and p.up(st.start + 1) == "PROGRAM") or st.verb == "GOBACK":
-                self.inserts[st.start].extend(FLUSH_LINES)
+                self.inserts[st.start].extend(self.flush_lines())
         self.counters = len(self.units)
         if body:
             last = max(body, key=lambda s: s.end)
@@ -355,12 +357,22 @@ class Plan:
         w.b('05  CBLT-COV-OP            PIC X VALUE "F".')
         w.b(f'05  CBLT-COV-PGM           PIC X(30) VALUE "{self.name[:30]}".')
         w.b(f"05  CBLT-COV-N             PIC 9(5) VALUE {self.counters}.")
+        if self.keep_rc:
+            w.b(f"05  {RC_ITEM}            PIC S9(9).")
         w.a("01  CBLT-COV-TAB.")
         w.b(f"05  {HIT_ITEM}           PIC 9(9) OCCURS {self.n} TIMES")
         w.b("VALUE ZERO.", None, 26)
 
+    def flush_lines(self):
+        """The CALL to the collector. It would set RETURN-CODE to zero right
+        before the program returns, so when the program or its suite uses
+        RETURN-CODE, its value is kept across the CALL."""
+        if not self.keep_rc:
+            return list(FLUSH_LINES)
+        return [f"MOVE RETURN-CODE TO {RC_ITEM}"] + FLUSH_LINES + [f"MOVE {RC_ITEM} TO RETURN-CODE"]
+
     def emit_flush(self, w, origin=None, indent=0):
-        for txt in FLUSH_LINES:
+        for txt in self.flush_lines():
             w.b(txt, origin, indent)
 
     def to_json(self, path):

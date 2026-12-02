@@ -1,5 +1,6 @@
 {
   "description": "GnuCOBOL with -g to debug in VS Code (lldb-dap) or lldb; compiles from build/ so that the executable's debug map finds the .o files. Verified on macOS.",
+  "exec_sql": "mock",
   "results_org": "LINE SEQUENTIAL",
   "results_format": "lines",
   "results_path": "build/cblt-results.txt",

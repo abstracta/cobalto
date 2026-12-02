@@ -2,6 +2,7 @@
 import os
 
 from .messages import MESSAGES, SCHEMA, VERSION
+from .model import SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
 
 def read_records(path, fmt):
     """The records as they arrived, with their space padding."""
@@ -104,11 +105,15 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
 
     A suite with no declared test cases (a hand-written test program) gets
     one implicit case named after it. If the suite also aborted, that case
-    is left out of the totals and of the console: only the error shows."""
+    is left out of the totals and of the console: only the error shows.
+
+    A suite that generating left out of the run (gen.left_out, CBLT-W311)
+    comes after the others, with no cases, "ended" false and "left_out"
+    saying why; it counts as one error."""
     meta = {s.id: (s.file, s.description) for s in gen.suites}
     tot = {"cases": 0, "asserts": 0, "failed_asserts": 0, "failed_cases": 0, "skipped": 0, "errors": 0,
            "interface": 0, "internal": 0}
-    out, unlogged_warnings = [], []
+    out, unlogged_warnings, sql_warnings = [], [], []
     for s in parsed:
         file, desc = meta.get(s["name"], ("", ""))
         original = gen.inprog.get(s["name"])
@@ -119,6 +124,13 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
             asserts = [{"nr": x["nr"], "status": "failed" if x["status"] == "F" else "passed", "kind": x["kind"],
                         "expected": x["exp"], "actual": x["act"], "message": x["msg"]} for x in c["asserts"]]
             failed = sum(1 for x in asserts if x["status"] == "failed")
+            no_mock = next((x for x in asserts if x["status"] == "failed"
+                            and x["expected"].strip() == SQL_NO_MOCK_EXPECTED), None)
+            if no_mock is not None:
+                sql_warnings.append({"code": "CBLT-W310", "message": MESSAGES["W310"].format(
+                    suite=s["name"], case=c["name"], sql=no_mock["actual"].strip(),
+                    where=no_mock["message"].strip()[len(SQL_NO_MOCK_MESSAGE):]
+                    if no_mock["message"].startswith(SQL_NO_MOCK_MESSAGE) else "?")})
             cases.append({"name": c["name"],
                           "status": "skipped" if c["ignored"] else "failed" if failed else "passed",
                           "kind": kind, "reasons": reasons, "implicit": implicit, "asserts": asserts,
@@ -151,7 +163,20 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
                 logged=logged)})
         out.append({"id": s["name"], "file": os.path.relpath(file) if file else "", "description": desc or "",
                     "in_program": original is not None, "program": original, "ended": s["ended"],
-                    "unlogged_asserts": unlogged, "unlogged_failures": hidden, "cases": cases})
+                    "unlogged_asserts": unlogged, "unlogged_failures": hidden, "left_out": None, "cases": cases})
+    left_warnings = []
+    for x in gen.left_out:
+        # left out of the run before it was compiled (CBLT-W311): it never
+        # ran, so it has no cases with a status, did not end, and is an
+        # error of the run. left_out keeps why, and the test cases it
+        # declares, for the reports that list them
+        warns = [{"code": "CBLT-W311", "message": MESSAGES["W311"].format(suite=x["id"], **c)} for c in x["calls"]]
+        left_warnings += warns
+        tot["errors"] += 1
+        out.append({"id": x["id"], "file": os.path.relpath(x["file"]), "description": x["description"],
+                    "in_program": False, "program": None, "ended": False,
+                    "unlogged_asserts": 0, "unlogged_failures": 0,
+                    "left_out": {"warnings": warns, "cases": x["cases"]}, "cases": []})
     missing = max(0, len(gen.suites) - len(parsed))
     tot["errors"] += missing
     cut = truncated_asserts(raw)
@@ -160,7 +185,7 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
         warnings.append({"code": "CBLT-W301", "message": MESSAGES["W301"].format(n=missing)})
     if cut:
         warnings.append({"code": "CBLT-W307", "message": MESSAGES["W307"].format(n=len(cut), col=max(cut))})
-    warnings += unlogged_warnings
+    warnings += unlogged_warnings + sql_warnings + left_warnings
     return {"schema": SCHEMA, "cobalto": VERSION, "profile": profile, "binary_exit": rc,
             "ok": not (tot["failed_asserts"] or tot["errors"] or rc),
             "totals": tot, "suites": out, "missing_suites": missing,

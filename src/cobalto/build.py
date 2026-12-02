@@ -5,9 +5,10 @@ import re
 
 from . import coverage as covmod
 from . import inprog
-from .config import copy_dirs_of
+from .cobparse import Line, classify, detect_format, has_exec_sql, tokenize
+from .config import EXEC_SQL_MODES, copy_dirs_of
 from .driver import driver_source
-from .dsl import DslError, gen_suite, parse_dsl
+from .dsl import QUOTED, DslError, gen_suite, mentions_return_code, parse_dsl
 from .messages import CobaltoError, warn
 from .model import Generated, SuiteRef
 
@@ -19,6 +20,40 @@ def expand(patterns):
     for p in patterns:
         out += sorted(glob.glob(p))
     return out
+
+
+# A GOBACK or EXIT PROGRAM that gives back a return code of its own sets
+# RETURN-CODE without naming it. The forms of STOP RUN are left out: in an
+# external suite a STOP RUN ends the test binary anyway, and STOP RUN WITH
+# ERROR STATUS compiles in dialects that have no RETURN-CODE.
+RETURNING_EXIT = re.compile(r"(?<![A-Za-z0-9-])(?:GOBACK|EXIT\s+PROGRAM)\s+(?:RETURNING|GIVING)(?![A-Za-z0-9-])",
+                            re.I)
+
+
+def sources_use_return_code(files):
+    """Whether a program under test uses RETURN-CODE: it names it outside
+    its comments and literals, or it has a GOBACK or EXIT PROGRAM with
+    RETURNING or GIVING, which may be split across lines. An external
+    suite cannot tell which of the programs its CALLs reach, so if one
+    does, every external suite keeps RETURN-CODE (dsl.gen_suite)."""
+    for f in files:
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+        fixed = detect_format(lines) == "fixed"
+        code = []
+        for line in lines:
+            if fixed:
+                line = line.expandtabs(8)
+                if len(line) > 6 and line[6] in "*/":
+                    continue                    # fixed-format comment line
+                line = line[7:72]               # without the sequence and identification areas
+            line = line.split("*>", 1)[0]
+            if mentions_return_code(line):
+                return True
+            code.append(QUOTED.sub("", line))
+        if RETURNING_EXIT.search(" ".join(code)):
+            return True
+    return False
 
 
 def discover_legacy(files, prefix):
@@ -79,14 +114,99 @@ def resolve_program(spec, cfg, suite_file):
     raise CobaltoError("E400", name=name, file=suite_file, patterns=cfg["sources"])
 
 
-def gen_inprogram(s, cfg, coverage, gen):
+def gen_inprogram(s, cfg, coverage, gen, exec_sql=EXEC_SQL_MODES[0]):
     """In-program copy of the program under test with the suite injected."""
     prog_path = resolve_program(s.program, cfg, s.file)
-    w, plan = inprog.generate(s, prog_path, copy_dirs_of(cfg), with_coverage=coverage)
+    w, plan = inprog.generate(s, prog_path, copy_dirs_of(cfg), with_coverage=coverage, exec_sql=exec_sql)
     gen.inprog[s.id] = os.path.basename(prog_path)
     if plan is not None:
         gen.cov_map.setdefault(plan.name, plan.to_json(prog_path))
     return w
+
+
+def without_exec_sql(sources):
+    """The sources a build with no SQL precompiler can compile. A program with
+    EXEC SQL is left out, with a warning: compiling it would fail and take
+    every suite of the project down with it. Its in-program suites still
+    work, because their copy has no EXEC SQL left."""
+    out = []
+    for src in sources:
+        if has_exec_sql(src):
+            warn("W309", program=src)
+        else:
+            out.append(src)
+    return out
+
+
+def program_names(path):
+    """The names a CALL can reach a source by, in uppercase: its PROGRAM-IDs
+    and its file name without the extension."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        names = {m.group(1).upper() for m in PROGRAM_ID.finditer(fh.read())}
+    names.add(os.path.splitext(os.path.basename(path))[0].upper())
+    return names
+
+
+def literal_calls(suite):
+    """The CALL 'literal' statements that an external suite runs, in the
+    order of the file: [(line, literal as written, name in uppercase)]. An
+    ignored test case is not generated, and BEFORE-EACH and AFTER-EACH run
+    only with a test case that is not ignored. A CALL identifier names its
+    program at run time, so it is not here."""
+    blocks = [c.stmts for c in suite.cases if not c.ignored]
+    if blocks:
+        blocks += [suite.before, suite.after]
+    found = []
+    for stmts in blocks:
+        lines = []
+        for n, kind, text in stmts:
+            if kind == "COBOL":
+                k, code, col = classify(text, "fixed")
+                lines.append(Line(text, n, None, k, code, col))
+        toks = tokenize(lines, "fixed")
+        for t, nxt in zip(toks, toks[1:]):
+            if t.kind == "word" and t.up == "CALL" and nxt.kind == "lit" and nxt.text[:1] in "'\"":
+                found.append((t.line, nxt.text, nxt.text[1:-1].upper()))
+    return sorted(found)
+
+
+def leave_out_callers(gen, externals, left):
+    """Leaves out of the run each external suite that calls, by a literal
+    name, a program of left (the sources that without_exec_sql left out of
+    the build): at run time that CALL would stop the process, and every
+    suite after it would never start. Each such CALL is reported with
+    CBLT-W311 before anything is compiled, the suite goes to gen.left_out,
+    and the run counts it as an error (results.build_run): it never passes.
+    A name that a source still in the build also defines is not a match,
+    because that source answers the CALL. externals: suite id -> (parsed
+    suite, generated file) of the external suites."""
+    missing = {}
+    for src in left:
+        for name in sorted(program_names(src)):
+            missing.setdefault(name, src)
+    provided = set()
+    for src in gen.sources + gen.legacy_files:
+        provided |= program_names(src)
+    keep = []
+    for ref in gen.suites:
+        suite, out = externals.get(ref.id, (None, None))
+        hits = {}
+        for line, literal, name in literal_calls(suite) if suite is not None else []:
+            if name in missing and name not in provided:
+                hits.setdefault(missing[name], (line, literal))
+        if not hits:
+            keep.append(ref)
+            continue
+        calls = [{"where": f"{ref.file}:{line}", "call": f"CALL {literal}", "program": program}
+                 for program, (line, literal) in hits.items()]
+        for c in calls:
+            warn("W311", suite=ref.id, **c)
+        gen.left_out.append({"id": ref.id, "file": ref.file, "description": ref.description, "calls": calls,
+                             "cases": [{"name": c.name, "ignored": c.ignored} for c in suite.cases]})
+        # not compiled either: with static CALLs the link would fail on it
+        gen.gen_files.remove(out)
+        gen.linemaps.pop(os.path.normpath(out), None)
+    gen.suites = keep
 
 
 def instrument_sources(cfg, sources, gen):
@@ -116,17 +236,27 @@ def instrument_sources(cfg, sources, gen):
 def generate(cfg, prof, suite_filter=None, coverage=False):
     """Discovers the suites, expands the DSL, instruments the sources when
     coverage is on, and writes the driver. suite_filter keeps only the suites
-    whose id contains that text. Returns a Generated."""
+    whose id contains that text. Without a precompiler, the sources with
+    EXEC SQL are left out of the build, and so are the external suites that
+    call them (leave_out_callers). Returns a Generated."""
     build = cfg["build"]
     os.makedirs(build, exist_ok=True)
+    exec_sql = prof.get("exec_sql", EXEC_SQL_MODES[0])
     gen = Generated()
+    sources_rc = None                   # computed for the first external suite
+    externals = {}
     for f in expand(cfg["tests"]):
         if not f.lower().endswith(".cblt"):
             gen.legacy_files.append(f)
             continue
         try:
             s = parse_dsl(f)
-            w = gen_inprogram(s, cfg, coverage, gen) if s.program else gen_suite(s)
+            if s.program:
+                w = gen_inprogram(s, cfg, coverage, gen, exec_sql)
+            else:
+                if sources_rc is None:
+                    sources_rc = sources_use_return_code(expand(cfg["sources"]))
+                w = gen_suite(s, keep_rc=sources_rc)
         except DslError as e:
             e.kw["file"] = f
             raise
@@ -140,6 +270,8 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
         gen.linemaps[os.path.normpath(out)] = w.origin
         gen.gen_files.append(out)
         gen.suites.append(SuiteRef(s.id, f, s.desc))
+        if not s.program:
+            externals[s.id] = (s, out)
     # a legacy test whose PROGRAM-ID repeats that of a DSL suite is not
     # compiled: the link would fail on the duplicate symbol
     prefix = cfg["test_prefix"]
@@ -156,6 +288,14 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
     if not gen.suites:
         raise CobaltoError("E100", patterns=cfg["tests"])
     gen.sources = expand(cfg["sources"])
+    if exec_sql == "mock":
+        kept = without_exec_sql(gen.sources)
+        left = [src for src in gen.sources if src not in kept]
+        gen.sources = kept
+        if left:
+            # every suite asked for may end up left out: the driver then
+            # runs none, and the run reports each of them as an error
+            leave_out_callers(gen, externals, left)
     if coverage:
         gen.sources = instrument_sources(cfg, gen.sources, gen)
     gen.driver = os.path.join(build, "CBLTDRV.cbl")

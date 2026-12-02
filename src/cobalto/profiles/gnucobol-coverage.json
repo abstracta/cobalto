@@ -1,5 +1,6 @@
 {
   "description": "GnuCOBOL with gcov: coverage by COBOL line. Verified.",
+  "exec_sql": "mock",
   "results_org": "LINE SEQUENTIAL",
   "results_format": "lines",
   "results_path": "build/cblt-results.txt",

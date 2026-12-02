@@ -14,7 +14,7 @@ from .build import expand, generate, list_suites, resolve_program
 from .config import DEFAULTS, copy_dirs_of, load_config, profile_of, template_fields
 from .debuginfo import LAUNCH_NAME, format_vars_map, write_launch_json, write_layout
 from .dsl import DslError, parse_dsl
-from .messages import MESSAGES, SCHEMA, VERSION, CobaltoError, emit_json, msg, warn
+from .messages import MESSAGES, SCHEMA, VERSION, CobaltoError, emit_json, msg, muted_warnings, warn
 from .remote import MANIFEST, clean_screen, read_manifest, run_remote
 from .reports import (render_console, report_coverage, write_json, write_junit,
                      write_sonar_tests)
@@ -65,7 +65,7 @@ def cmd_report(a):
             if "CBLT-RUN-OK" not in screen:
                 rc = 1
         print(f"Cobalto {VERSION}  profile: {man['profile']}  (results returned from the host)")
-        print("Suites: " + ", ".join(s.id for s in gen.suites))
+        print("Suites: " + (", ".join(s.id for s in gen.suites) or "none"))
         print(f"Results: {a.results}" + (f"  screen: {a.output}" if a.output else ""))
         return report(gen, prof, {"build": build}, build, a.results, outputs, rc, a.verbose, man["profile"])
 
@@ -82,7 +82,8 @@ def cmd_test(a):
         gen = generate(cfg, prof, a.filter, coverage)
         print(f"Cobalto {VERSION}  profile: {pname}" + ("  (remote)" if remote else "")
               + ("  portable coverage" if coverage else ""))
-        print("Suites: " + ", ".join(s.id for s in gen.suites))
+        # none when every suite asked for was left out (CBLT-W311)
+        print("Suites: " + (", ".join(s.id for s in gen.suites) or "none"))
         fmt = template_fields(cfg, gen)
 
         # 3 and 4. compile and run, here or on the host
@@ -151,12 +152,23 @@ def cmd_debug(a):
     if "remote" in prof:
         raise CobaltoError("E501", profile=pname)
     build = cfg["build"]
-    names = [s.id for s in generate(cfg, prof).suites]
+    # this pass only lists the suites; the next one generates every suite
+    # and source again and prints the same warnings, so here they would
+    # come out twice (and CBLT-W311 for suites that are not debugged)
+    with muted_warnings():
+        every = generate(cfg, prof)
+    names = [s.id for s in every.suites]
     suite = a.suite.upper()
-    if suite not in names:
+    if suite not in names + [x["id"] for x in every.left_out]:
         raise CobaltoError("E500", suite=a.suite, available=", ".join(names))
     # driver with only the requested suite
     gen = generate(cfg, prof, suite)
+    # a suite left out of the run (CBLT-W311, just printed) exists, but
+    # there is no executable to debug for it with this profile
+    left = {x["id"]: x for x in gen.left_out}
+    if suite in left:
+        programs = ", ".join(c["program"] for c in left[suite]["calls"])
+        raise CobaltoError("E502", suite=suite, profile=pname, programs=programs)
     print(f"Cobalto {VERSION}  profile: {pname}  debugging {suite}")
     fmt = template_fields(cfg, gen)
     exe = fmt["exe"]

@@ -51,7 +51,7 @@ External mode suits a subprogram whose whole logic runs in one `CALL` and that t
 | `MOCK PARAGRAPH name` … `END-MOCK` | The body of the paragraph (empty is the same as `CONTINUE`) |
 | `MOCK CALL 'PROG'` / `MOCK CALL identifier` … `END-MOCK` | The `CALL`s to that program; the block can set the parameters, which are fields of the program |
 | `MOCK FILE file` … `END-MOCK` | `OPEN`, `CLOSE`, `READ`, `WRITE`, `REWRITE`, `DELETE` and `START` on that file |
-| `MOCK SQL ['text']` … `END-MOCK` | The `EXEC SQL` statements (all of them, or those that contain the text); the block sets the host variables and `SQLCODE` |
+| `MOCK SQL ['text']` … `END-MOCK` | The `EXEC SQL` statements (all of them, or those that contain the text); the block sets the host variables and `SQLCODE`. When several cover a statement, the one with the longest text applies. Declarations (`INCLUDE`, `DECLARE`, `WHENEVER`) are neither mocked nor counted |
 | `MOCK CLOCK` … `END-MOCK` | The `ACCEPT ... FROM DATE/DAY/TIME` statements, with lines `DATE 'yymmdd'`, `DATE YYYYMMDD '...'`, `DAY 'yyddd'`, `DAY YYYYDDD '...'`, `DAY-OF-WEEK 'd'`, `TIME 'hhmmsscc'` |
 
 Inside `MOCK FILE` go the blocks `ON READ`, `ON READ AT END`, `ON WRITE`, `ON REWRITE`, `ON DELETE`, `ON START`, `ON OPEN` and `ON CLOSE`. Without blocks, every operation is a no-op with `FILE STATUS` "00" and `READ` returns end of file.
@@ -150,7 +150,7 @@ Internal case on a paragraph, with the `CALL` mocked:
 - Nested programs or several programs per file do not support in-program mode (`CBLT-E406`).
 - There are no transitive mocks: a `CALL` inside B while A is under test is not mocked; B is tested with its own suite.
 - After a `STOP` the protection is per paragraph: the calling paragraph goes on with whatever it has after the `PERFORM` that stopped. That is why an interface case looks at what came out, not at what happened after the `STOP`.
-- `MOCK SQL` leaves the original `EXEC SQL` in the branch without a mock, so the copy still needs the project's precompiler, and `SQLCA` must be declared by the program.
+- Embedded SQL depends on the profile's `exec_sql`. With `"mock"` (the built-in GnuCOBOL profiles), there is no precompiler and no database: the copy writes its own `SQLCA`, reads `INCLUDE member` as a `COPY`, and a statement reached with no `MOCK SQL` fails the case and ends it (`CBLT-W310`), so each case mocks every SQL statement it goes through, `COMMIT` and `ROLLBACK` included (an empty block is a success). The original program is left out of the build (`CBLT-W309`), so an external suite cannot call it: one that does `CALL 'literal'` on it is left out of the run and counts as an error (`CBLT-W311`); test the program with an in-program suite instead. With `"precompiler"`, the original `EXEC SQL` stays in the branch without a mock, the copy needs the project's precompiler, and `SQLCA` must be declared by the program.
 - The classification of cases is syntactic: a `WORKING-STORAGE` field that the program uses as an output by convention counts as internal.
 - Reserved names that Cobalto adds and that should not be reused: everything that starts with `CBLT-`.
 - To diagnose a mock that cannot find its paragraph, file or `CALL`: `cobalto parse src/PROGRAM.cbl`.

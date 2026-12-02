@@ -1,0 +1,42 @@
+       TESTSUITE TSTACCT 'Account debit with embedded SQL, no database'
+       PROGRAM ACCTUPD
+
+       WORKING-STORAGE SECTION.
+       01  T-RC                      PIC 9(2).
+
+       BEFORE-EACH
+           MOVE 99 TO T-RC
+           MOCK SQL 'SELECT ACC_BAL'
+               MOVE 500 TO ACC-BAL
+           END-MOCK
+       END-BEFORE
+
+       TESTCASE 'a deadlock on the update rolls back and returns 12'
+           MOCK SQL 'UPDATE ACCOUNT'
+               MOVE -911 TO SQLCODE
+           END-MOCK
+           MOCK SQL 'ROLLBACK'
+           END-MOCK
+           RUN USING 'ACC0000001' 100 T-RC
+           EXPECT T-RC TO BE NUMERIC 12
+           VERIFY SQL 'ROLLBACK' HAPPENED ONCE
+           VERIFY SQL 'COMMIT' NEVER HAPPENED
+
+       TESTCASE 'a successful update commits'
+           MOCK SQL 'UPDATE ACCOUNT'
+           END-MOCK
+           MOCK SQL 'COMMIT'
+           END-MOCK
+           RUN USING 'ACC0000001' 100 T-RC
+           EXPECT T-RC TO BE NUMERIC 0
+           VERIFY SQL 'UPDATE ACCOUNT' HAPPENED ONCE
+           VERIFY SQL 'COMMIT' HAPPENED ONCE
+           VERIFY SQL 'ROLLBACK' NEVER HAPPENED
+
+       TESTCASE 'an unknown account returns 4 and touches nothing'
+           MOCK SQL 'SELECT ACC_BAL'
+               MOVE 100 TO SQLCODE
+           END-MOCK
+           RUN USING 'ACC0000404' 100 T-RC
+           EXPECT T-RC TO BE NUMERIC 4
+           VERIFY SQL 'UPDATE ACCOUNT' NEVER HAPPENED

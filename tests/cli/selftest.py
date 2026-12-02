@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The CLI of this working copy, without installing it: every process this
@@ -213,6 +214,52 @@ SUITE_READONLY = """\
            END-MOCK
            PERFORM 2000-PLAIN
            EXPECT IN-REC TO BE 'CCCC'
+"""
+
+
+# Performs a paragraph WS-LIMIT times, for the VERIFY counters.
+TICKER = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. TICKER.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-N                      PIC 9(9) VALUE 0.
+       01  WS-LIMIT                  PIC 9(9) VALUE 0.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           PERFORM 1000-TICK WS-LIMIT TIMES
+           GOBACK.
+       1000-TICK.
+           ADD 1 TO WS-N.
+"""
+
+# CBLT-HIT(1) is the counter of 1000-TICK, the only target the suite
+# verifies; a test of Cobalto may set it, a suite of a program should not.
+SUITE_TICKER = """\
+       TESTSUITE TSTTICK 'VERIFY counters'
+       PROGRAM TICKER
+
+       TESTCASE '100,000 ticks: NEVER HAPPENED fails'
+           MOVE 100000 TO WS-LIMIT
+           RUN
+           VERIFY PARAGRAPH 1000-TICK NEVER HAPPENED
+
+       TESTCASE '100,001 ticks: HAPPENED 100001 TIMES passes'
+           MOVE 100001 TO WS-LIMIT
+           RUN
+           VERIFY PARAGRAPH 1000-TICK HAPPENED 100001 TIMES
+
+       TESTCASE 'full counter: the largest exact count fails'
+           MOVE 999999998 TO CBLT-HIT(1)
+           MOVE 2 TO WS-LIMIT
+           RUN
+           VERIFY PARAGRAPH 1000-TICK HAPPENED 999999998 TIMES
+
+       TESTCASE 'full counter: AT LEAST the largest count passes'
+           MOVE 999999998 TO CBLT-HIT(1)
+           MOVE 2 TO WS-LIMIT
+           RUN
+           VERIFY PARAGRAPH 1000-TICK HAPPENED AT LEAST 999999998 TIMES
 """
 
 
@@ -531,6 +578,327 @@ def mock_read(p):
     p.write("tests/READONLY.cblt", SUITE_READONLY)
 
 
+@scenario("VERIFY-COUNT", "a VERIFY counter goes past 99,999 without wrapping to zero, and a full counter "
+          "stays full: only AT LEAST passes on it", rc=1,
+          expect=("FAIL  100,000 ticks: NEVER HAPPENED fails", "expected [0.000] actual [100000.000]",
+                  "PASS  100,001 ticks: HAPPENED 100001 TIMES passes",
+                  "FAIL  full counter: the largest exact count fails",
+                  "expected [999999998.000] actual [999999999.000]",
+                  "PASS  full counter: AT LEAST the largest count passes",
+                  "Cases: 4  Asserts: 4  Failures: 2  Skipped: 0  Errors: 0"))
+def verify_count(p):
+    p.write("src/TICKER.cbl", TICKER)
+    p.write("tests/TICKER.cblt", SUITE_TICKER)
+
+
+ACCTRC = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ACCTRC.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-AMOUNT                 PIC S9(7)V99.
+       01  LK-STATUS                 PIC X(8).
+       PROCEDURE DIVISION USING LK-AMOUNT LK-STATUS.
+       0000-MAIN.
+           IF LK-AMOUNT < 0
+               MOVE "REJECTED" TO LK-STATUS
+               MOVE 12 TO RETURN-CODE
+           ELSE
+               MOVE "POSTED" TO LK-STATUS
+               MOVE 0 TO RETURN-CODE
+           END-IF
+           GOBACK.
+"""
+SUITE_ACCTRC = """\
+       TESTSUITE TSTACCRC 'Return code of a posting'
+
+       WORKING-STORAGE SECTION.
+       01  WS-AMOUNT                 PIC S9(7)V99.
+       01  WS-STATUS                 PIC X(8).
+
+       TESTCASE 'a negative amount is rejected with 12'
+           MOVE -5 TO WS-AMOUNT
+           CALL "ACCTRC" USING WS-AMOUNT WS-STATUS
+           EXPECT WS-STATUS TO BE 'REJECTED'
+           EXPECT RETURN-CODE TO BE NUMERIC 12
+           EXPECT RETURN-CODE TO BE GREATER THAN 8
+
+       TESTCASE 'each case starts with 0'
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'the last case leaves 12 behind'
+           MOVE -5 TO WS-AMOUNT
+           CALL "ACCTRC" USING WS-AMOUNT WS-STATUS
+"""
+POSTBTCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. POSTBTCH.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-ACCOUNT                PIC X(8) VALUE "AC000001".
+       01  WS-AMOUNT                 PIC S9(7)V99 VALUE 100.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           CALL "ACCTPOST" USING WS-ACCOUNT WS-AMOUNT
+           IF RETURN-CODE NOT = 0
+               MOVE 16 TO RETURN-CODE
+               STOP RUN
+           END-IF
+           MOVE 0 TO RETURN-CODE
+           STOP RUN.
+"""
+SUITE_POSTBTCH = """\
+       TESTSUITE TSTPOSRC 'Return code of a batch step'
+       PROGRAM POSTBTCH
+
+       TESTCASE 'the posting fails: the step ends with 16'
+           MOCK CALL 'ACCTPOST'
+               MOVE 8 TO RETURN-CODE
+               EXPECT WS-ACCOUNT TO BE 'AC000001'
+           END-MOCK
+           RUN
+           VERIFY CALL 'ACCTPOST' HAPPENED ONCE
+           VERIFY STOP HAPPENED ONCE
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+
+       TESTCASE 'the posting works: the step ends with 0'
+           MOCK CALL 'ACCTPOST'
+           END-MOCK
+           RUN
+           VERIFY STOP HAPPENED ONCE
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'the last case leaves 16 behind'
+           MOCK CALL 'ACCTPOST'
+               MOVE 8 TO RETURN-CODE
+           END-MOCK
+           RUN
+"""
+
+
+def check_rc_run(p):
+    """The same project without coverage: every case passes and the return
+    code of the last case does not become the exit code of the binary."""
+    r = subprocess.run([*CLI, "test", "--json"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    doc = json.loads(r.stdout)
+    assert r.returncode == 0 and doc["ok"], (r.returncode, r.stderr[-2000:])
+    assert doc["binary_exit"] == 0 and doc["totals"]["failed_asserts"] == 0, doc["totals"]
+
+
+@scenario("RC-EXT", "RETURN-CODE after a CALL survives the asserts and coverage, and does not leak out of the suite",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  a negative amount is rejected with 12", "PASS  each case starts with 0",
+                  "Cases: 3  Asserts: 4  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def rc_ext(p):
+    p.write("src/ACCTRC.cbl", ACCTRC)
+    p.write("tests/ACCTRC.cblt", SUITE_ACCTRC)
+    check_rc_run(p)
+
+
+@scenario("RC-LEAK", "a suite that never names RETURN-CODE: the return code of its last case does not become the exit code",
+          rc=0, expect=("Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)",))
+def rc_leak(p):
+    p.write("src/ACCTRC.cbl", ACCTRC)
+    p.write("tests/ACCTRC.cblt", """\
+       TESTSUITE TSTACCLK 'Posting without looking at the return code'
+
+       WORKING-STORAGE SECTION.
+       01  WS-AMOUNT                 PIC S9(7)V99.
+       01  WS-STATUS                 PIC X(8).
+
+       TESTCASE 'a negative amount is rejected'
+           MOVE -5 TO WS-AMOUNT
+           EXPECT WS-AMOUNT TO BE LESS THAN 0
+           CALL "ACCTRC" USING WS-AMOUNT WS-STATUS
+""")
+
+
+ACCTRET = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ACCTRET.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-AMOUNT                 PIC S9(7)V99.
+       PROCEDURE DIVISION USING LK-AMOUNT.
+       MAIN-PARA.
+           IF LK-AMOUNT < 0
+               GOBACK
+                   RETURNING 12
+           END-IF
+           GOBACK.
+"""
+
+
+@scenario("RC-GOBACK", "a program that ends with GOBACK RETURNING and a suite that never names RETURN-CODE: no leak",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)",))
+def rc_goback(p):
+    p.write("src/ACCTRET.cbl", ACCTRET)
+    p.write("tests/ACCTRET.cblt", """\
+       TESTSUITE TSTACCRT 'Posting without looking at the return code'
+
+       WORKING-STORAGE SECTION.
+       01  WS-AMOUNT                 PIC S9(7)V99.
+
+       TESTCASE 'a negative amount is rejected'
+           MOVE -5 TO WS-AMOUNT
+           EXPECT WS-AMOUNT TO BE LESS THAN 0
+           CALL "ACCTRET" USING WS-AMOUNT
+""")
+    check_rc_run(p)
+
+
+ABNDBTCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ABNDBTCH.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-I                      PIC 9 VALUE 0.
+       01  WS-BAD                    PIC 9 VALUE 2.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           PERFORM 1000-RECORD 3 TIMES
+           MOVE 0 TO RETURN-CODE
+           STOP RUN.
+       1000-RECORD.
+           ADD 1 TO WS-I
+           IF WS-I = WS-BAD
+               PERFORM 9999-ABEND
+           END-IF
+           CALL "LOGREC".
+       9999-ABEND.
+           IF WS-I > 0
+               MOVE 16 TO RETURN-CODE
+               STOP RUN.
+           MOVE 99 TO RETURN-CODE.
+"""
+SUITE_ABNDBTCH = """\
+       TESTSUITE TSTABNRC 'Return code of a step that stops in a paragraph'
+       PROGRAM ABNDBTCH
+
+       BEFORE-EACH
+           MOVE ZERO TO WS-I
+           MOVE 2 TO WS-BAD
+       END-BEFORE
+
+       TESTCASE 'the second record abends with 16'
+           MOCK CALL 'LOGREC'
+           END-MOCK
+           RUN
+           VERIFY CALL 'LOGREC' HAPPENED AT LEAST 1 TIMES
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+
+       TESTCASE 'with no bad record the step ends with 0'
+           MOCK CALL 'LOGREC'
+           END-MOCK
+           MOVE 9 TO WS-BAD
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+"""
+
+
+@scenario("RC-STOP", "after RUN, RETURN-CODE is the one at the first stop, even if the copy goes on running the caller",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  the second record abends with 16", "PASS  with no bad record the step ends with 0",
+                  "Cases: 2  Asserts: 3  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def rc_stop(p):
+    p.write("src/ABNDBTCH.cbl", ABNDBTCH)
+    p.write("tests/ABNDBTCH.cblt", SUITE_ABNDBTCH)
+    check_rc_run(p)
+
+
+RETBTCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. RETBTCH.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-MODE                   PIC 9 VALUE 0.
+       01  WS-RC                     PIC S9(4) VALUE 0.
+       01  WS-CODES.
+           05  WS-CODE               PIC 99 OCCURS 3.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           MOVE 4 TO WS-CODE(1)
+           MOVE 8 TO WS-CODE(2)
+           MOVE 12 TO WS-CODE(3)
+           EVALUATE WS-MODE
+               WHEN 1
+                   PERFORM 9000-FAIL
+               WHEN 2
+                   STOP RUN WITH ERROR STATUS
+               WHEN 3
+                   STOP RUN RETURNING WS-CODE OF WS-CODES (3)
+               WHEN 4
+                   GOBACK GIVING 6
+               WHEN 5
+                   MOVE 4 TO RETURN-CODE
+                   STOP RUN WITH NORMAL STATUS
+           END-EVALUATE
+           MOVE 3 TO RETURN-CODE
+           STOP RUN.
+       9000-FAIL.
+           MOVE 20 TO WS-RC
+           STOP RUN RETURNING WS-RC.
+"""
+SUITE_RETBTCH = """\
+       TESTSUITE TSTRETRC 'Return code given by the stop itself'
+       PROGRAM RETBTCH
+
+       TESTCASE 'RETURNING in a performed paragraph'
+           MOVE 1 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 20
+
+       TESTCASE 'WITH ERROR STATUS and no value'
+           MOVE 2 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 1
+
+       TESTCASE 'RETURNING a subscripted item'
+           MOVE 3 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 12
+
+       TESTCASE 'GOBACK GIVING'
+           MOVE 4 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 6
+
+       TESTCASE 'WITH NORMAL STATUS over a return code of 4'
+           MOVE 5 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'a plain STOP RUN'
+           MOVE 0 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 3
+"""
+
+
+@scenario("RC-RET", "after RUN, RETURN-CODE is the value given by STOP RUN RETURNING, GOBACK GIVING or WITH STATUS",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  RETURNING in a performed paragraph", "PASS  WITH ERROR STATUS and no value",
+                  "PASS  RETURNING a subscripted item", "PASS  GOBACK GIVING",
+                  "PASS  WITH NORMAL STATUS over a return code of 4", "PASS  a plain STOP RUN",
+                  "Cases: 6  Asserts: 6  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def rc_ret(p):
+    p.write("src/RETBTCH.cbl", RETBTCH)
+    p.write("tests/RETBTCH.cblt", SUITE_RETBTCH)
+    check_rc_run(p)
+
+
+@scenario("RC-IN", "RETURN-CODE after RUN, and set in a MOCK CALL, survives the asserts and coverage",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  the posting fails: the step ends with 16", "PASS  the posting works: the step ends with 0",
+                  "Cases: 3  Asserts: 6  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)",
+                  "Interface cases: 3  internal: 0"))
+def rc_in(p):
+    p.write("src/POSTBTCH.cbl", POSTBTCH)
+    p.write("tests/POSTBTCH.cblt", SUITE_POSTBTCH)
+    check_rc_run(p)
+
+
 # --- E1xx: project and profiles -----------------------------------------
 @scenario("E100", "no suite matches --filter", args=("test", "--filter", "ZZZ"), rc=2,
           expect=("CBLT-E100",))
@@ -669,6 +1037,22 @@ def e200(p):
 def e200_not(p):
     base_project(p)
     p.write("tests/CALC.cblt", SUITE_EXT.replace("EXPECT WS-SUM TO BE NUMERIC 5", "EXPECT WS-SUM NOT TO BE NUMERIC 9"))
+
+
+@scenario("E200-COUNT", "a VERIFY count above what a counter holds is an error, not a check that passes "
+          "with the count cut to fit", rc=2,
+          expect=("CBLT-E200", "tests/TICKER.cblt:6",
+                  "the count 1000000000000001 is above 999999998, the largest count a VERIFY can check"))
+def e200_count(p):
+    p.write("src/TICKER.cbl", TICKER)
+    p.write("tests/TICKER.cblt", """\
+       TESTSUITE TSTTICK 'VERIFY counters'
+       PROGRAM TICKER
+       TESTCASE 'one tick'
+           MOVE 1 TO WS-LIMIT
+           RUN
+           VERIFY PARAGRAPH 1000-TICK HAPPENED AT LEAST 1000000000000001 TIMES
+""")
 
 
 @scenario("E200-SUITE", "file without TESTSUITE", rc=2, expect=("CBLT-E200", "TESTSUITE is missing"))
@@ -907,6 +1291,171 @@ def w304(p):
 """))
 
 
+# --- embedded SQL without a precompiler ("exec_sql": "mock") --------------
+# The programs and suites are in tests/fixtures/sql: an account debit that
+# commits or rolls back, and a cursor with EXEC SQL WHENEVER.
+SQL_FIXTURES = os.path.join(os.path.dirname(HERE), "fixtures", "sql")
+
+
+def sql_fixture(p, *names):
+    for rel in names or ("src/ACCTUPD.cbl", "src/DCLACCT.cpy", "src/ACCTLIST.cbl",
+                         "tests/ACCTUPD.cblt", "tests/ACCTLIST.cblt"):
+        with open(os.path.join(SQL_FIXTURES, rel), encoding="utf-8") as fh:
+            p.write(rel, fh.read())
+
+
+def code_with_exec_sql(folder):
+    """Lines of the COBOL generated in folder that still have EXEC SQL in
+    their code (not in a comment)."""
+    found = []
+    for name in sorted(os.listdir(folder)):
+        if name.endswith(".cbl"):
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                found += [f"{name}: {ln.strip()}" for ln in fh
+                          if len(ln) > 7 and ln[6] not in "*/" and "EXEC SQL" in ln.upper()]
+    return found
+
+
+@scenario("OK-SQL", "embedded SQL with no precompiler and no database: rollback on -911, commit, cursor, WHENEVER",
+          args=("test", "--coverage"), rc=0,
+          expect=("CBLT-W309", "PASS  a deadlock on the update rolls back and returns 12",
+                  "PASS  a successful update commits", "PASS  counts the rows of the cursor",
+                  "PASS  an error on the fetch goes to the error routine", "src/ACCTUPD.cbl  (ACCTUPD)",
+                  "Cases: 5  Asserts: 16  Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("CBLT-E", "CBLT-W310"))
+def ok_sql(p):
+    """The original programs are left out of the build (W309) and no
+    generated source keeps an EXEC SQL: nothing needs a precompiler."""
+    sql_fixture(p)
+    r = subprocess.run([*CLI, "test", "--generate-only"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    left = code_with_exec_sql(os.path.join(p.root, "build"))
+    assert not left, left
+
+
+@scenario("W309", "a program with EXEC SQL no longer breaks the build of the other suites, --filter included",
+          args=("test", "--filter", "TSTCALC"), rc=0,
+          expect=("CBLT-W309", "src/ACCTUPD.cbl", "Suites: TSTCALC\n",
+                  "Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0"))
+def w309(p):
+    base_project(p)
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
+
+
+# An external suite that calls the debit program through its interface,
+# which the build without a precompiler does not have (CBLT-W309).
+SUITE_CALLS_SQL = """\
+       TESTSUITE TSTAEXT 'Calls the debit through its interface'
+
+       WORKING-STORAGE SECTION.
+       01  T-ID                      PIC X(10) VALUE 'ACC0000001'.
+       01  T-AMOUNT                  PIC S9(9)V99 PACKED-DECIMAL
+                                     VALUE 100.
+       01  T-RC                      PIC 9(2).
+
+       TESTCASE 'the debit returns zero'
+           CALL
+               'ACCTUPD' USING T-ID T-AMOUNT T-RC
+           EXPECT T-RC TO BE NUMERIC 0
+"""
+
+
+@scenario("W311", "an external suite that calls a program left out of the build is left out of the run, "
+                  "and the suites after it still run",
+          rc=1,
+          expect=("CBLT-W311: TSTAEXT is left out of the run and counts as an error: tests/A.cblt:10 has "
+                  "CALL 'ACCTUPD', and src/ACCTUPD.cbl is not in the build (CBLT-W309)",
+                  "Suites: TSTCALC, TSTZ\n", "PASS  two plus three is five", "PASS  still runs",
+                  "ERROR left out of the run: it calls a program that is not in the build (CBLT-W311)",
+                  "Cases: 2  Asserts: 2  Failures: 0  Skipped: 0  Errors: 1"),
+          absent=("CBLT-W301", "not found", "aborted"))
+def w311(p):
+    """The suite that calls the program comes first (tests/A.cblt): at run
+    time its CALL would stop the process before the other two. The JUnit
+    report lists its test case with the error, so no reader sees it pass."""
+    base_project(p)
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
+    p.write("tests/A.cblt", SUITE_CALLS_SQL)
+    p.write("tests/Z.cblt", """\
+       TESTSUITE TSTZ 'Runs after the suite left out'
+
+       WORKING-STORAGE SECTION.
+       01  WS-X                      PIC X VALUE "A".
+
+       TESTCASE 'still runs'
+           EXPECT WS-X TO BE 'A'
+""")
+    r = subprocess.run([*CLI, "test"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1, r.stdout + r.stderr
+    junit = ET.parse(os.path.join(p.root, "build", "junit.xml")).getroot()
+    case = junit.find("testsuite[@name='TSTAEXT']/testcase[@name='the debit returns zero']")
+    assert case is not None and case.find("error").get("type") == "CBLT-W311", ET.tostring(junit)
+    with open(os.path.join(p.root, "build", "results.json"), encoding="utf-8") as fh:
+        run = json.load(fh)
+    left = [s for s in run["suites"] if s["left_out"]]
+    assert not run["ok"] and [s["id"] for s in left] == ["TSTAEXT"] and left[0]["cases"] == [], run
+
+
+@scenario("W311-FILTER", "--filter on the one suite left out of the run: nothing runs, and it is still an error",
+          args=("test", "--filter", "TSTAEXT"), rc=1,
+          expect=("CBLT-W311: TSTAEXT", "Suites: none\n",
+                  "ERROR left out of the run", "Cases: 0  Asserts: 0  Failures: 0  Skipped: 0  Errors: 1"),
+          absent=("CBLT-E100", "CBLT-W301"))
+def w311_filter(p):
+    base_project(p)
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
+    p.write("tests/A.cblt", SUITE_CALLS_SQL)
+
+
+@scenario("W310", "an SQL statement reached with no MOCK SQL fails its case and ends it; a cursor loop does not hang",
+          rc=1,
+          expect=("CBLT-W310", "TSTLIST, test case 'the fetch has no mock'", "ACCTLIST.cbl:", "FETCH C1 INTO :WS-ID",
+                  "FAIL  the fetch has no mock", "expected [a MOCK SQL for this statement]",
+                  "PASS  the next case runs", "Cases: 2  Asserts: 2  Failures: 1  Skipped: 0  Errors: 0"))
+def w310(p):
+    sql_fixture(p, "src/ACCTLIST.cbl")
+    p.write("tests/ACCTLIST.cblt", """\
+       TESTSUITE TSTLIST 'A cursor with one mock missing'
+       PROGRAM ACCTLIST
+
+       TESTCASE 'the fetch has no mock'
+           MOCK SQL 'OPEN C1'
+           END-MOCK
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 0
+
+       TESTCASE 'the next case runs'
+           MOCK SQL
+           END-MOCK
+           MOCK SQL 'FETCH'
+               MOVE 100 TO SQLCODE
+           END-MOCK
+           RUN
+           VERIFY SQL 'CLOSE C1' HAPPENED ONCE
+""")
+
+
+@scenario("E107", "a profile whose exec_sql is neither precompiler nor mock", rc=2,
+          expect=("CBLT-E107", "'typo'", "'mok'", "precompiler, mock"))
+def e107(p):
+    base_project(p)
+    p.profile_from("typo", "gnucobol", exec_sql="mok")
+    p.config(lambda cfg: cfg.update(profile="typo"))
+
+
+@scenario("SQL-PRECOMP", "with \"exec_sql\": \"precompiler\" the copy keeps EXEC SQL for the site's precompiler",
+          args=("test", "--generate-only"), rc=0, absent=("CBLT-W309", "CBLT-E"))
+def sql_precomp(p):
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy", "tests/ACCTUPD.cblt")
+    p.profile_from("db2", "gnucobol", exec_sql="precompiler")
+    p.config(lambda cfg: cfg.update(profile="db2"))
+    r = subprocess.run([*CLI, "test", "--generate-only"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    left = code_with_exec_sql(os.path.join(p.root, "build"))
+    assert any("EXEC SQL INCLUDE SQLCA END-EXEC" in x for x in left), left
+    assert any("EXEC SQL ROLLBACK END-EXEC" in x for x in left), left
+
+
 @scenario("W305", "source with two programs: not instrumented for coverage", args=("test", "--coverage"), rc=0,
           expect=("CBLT-W305", "TWOPROG.cbl", "the original is compiled"))
 def w305(p):
@@ -940,6 +1489,42 @@ def e500(p):
           expect=("CBLT-E501", "remote-sim"))
 def e501(p):
     base_project(p)
+
+
+@scenario("E502", "debug of an external suite left out of the run because it calls a program left out of the build",
+          args=("debug", "--suite", "tstaext"), rc=2,
+          expect=("CBLT-W311: TSTAEXT is left out of the run",
+                  "CBLT-E502: debug: suite 'TSTAEXT' cannot be debugged with profile 'gnucobol-debug': it is left "
+                  "out of the run because the build does not include src/ACCTUPD.cbl, which it calls (CBLT-W311)"),
+          absent=("CBLT-E500", "does not exist", "debugging TSTAEXT"))
+def e502(p):
+    """The suite exists, so the error is not E500: it is left out with this
+    profile, and nothing is compiled for it. debug lists the suites with a
+    pass whose warnings are muted, so each warning comes out once, and
+    CBLT-W311 only for the suite it debugs."""
+    base_project(p)
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
+    p.write("tests/A.cblt", SUITE_CALLS_SQL)
+    # an in-program suite whose MOCK SQL has nothing to mock (CBLT-W304)
+    p.write("tests/NOSQL.cblt", suite_in("""\
+       TESTCASE 'mocked sql without sql'
+           MOCK SQL
+               CONTINUE
+           END-MOCK
+           PERFORM 4000-INC
+           EXPECT WS-COUNT TO BE NUMERIC 1
+""").replace("TSTCALCI", "TSTNOSQL"))
+
+    def debug(suite):
+        return subprocess.run([*CLI, "debug", "--suite", suite], cwd=p.root, capture_output=True, text=True,
+                              timeout=600)
+    r = debug("TSTCALC")
+    # with the colon: W309 names CBLT-W311 in its text, and W311 names CBLT-W309
+    counts = [r.stderr.count(code) for code in ("CBLT-W309:", "CBLT-W304:", "CBLT-W311:")]
+    assert r.returncode == 0 and "debugging TSTCALC" in r.stdout and counts == [1, 1, 0], r.stdout + r.stderr
+    r = debug("TSTAEXT")
+    counts = [r.stderr.count(code) for code in ("CBLT-W309:", "CBLT-W304:", "CBLT-W311:", "CBLT-E502:")]
+    assert r.returncode == 2 and counts == [1, 1, 1, 1], r.stdout + r.stderr
 
 
 # --- E6xx / W60x: suggest -------------------------------------------------

@@ -10,6 +10,12 @@ those sources, and the example programs themselves, through
 `cobc -fsyntax-only -std=DIALECT` for each strict dialect. It expects no
 errors and no warnings.
 
+It does the same with the in-program copies of the programs with embedded
+SQL in tests/fixtures/sql, generated with no precompiler ("exec_sql":
+"mock"): the SQLCA and the rewritten SQL statements in them are Cobalto's.
+The original programs of that folder are not checked: they need a
+precompiler.
+
     python3 tests/dialects/selftest.py              (every dialect)
     python3 tests/dialects/selftest.py ibm-strict   (only that one)
 
@@ -20,6 +26,7 @@ Needs GnuCOBOL (cobc) and Python 3.9+. Standard library only.
 """
 import concurrent.futures
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -29,6 +36,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 EXAMPLES = os.path.join(ROOT, "examples")
+SQL_FIXTURES = os.path.join(ROOT, "tests", "fixtures", "sql")
 LIB = os.path.join(ROOT, "src", "cobalto", "lib")
 ENV = dict(os.environ, PYTHONPATH=os.pathsep.join(
     x for x in (os.path.join(ROOT, "src"), os.environ.get("PYTHONPATH")) if x))
@@ -79,7 +87,20 @@ def main():
         sources = [os.path.join(LIB, "CBLTLIB.cbl")]
         for pattern in ("build/*.cbl", "build/cov/*.cbl", "src/*.cbl", "tests/*.cbl"):
             sources += sorted(os.path.relpath(f, project) for f in glob.glob(os.path.join(project, pattern)))
-        jobs = [(project, d, s) for d in wanted for s in sources]
+        # the SQL fixture: only what Cobalto generates (sources relative to tmp)
+        sql_project = os.path.join(tmp, "sql")
+        shutil.copytree(SQL_FIXTURES, sql_project)
+        with open(os.path.join(sql_project, "cblt.json"), "w", encoding="utf-8") as fh:
+            json.dump({"profile": "gnucobol", "sources": ["src/*.cbl"], "tests": ["tests/*.cblt"],
+                       "copybooks": ["src"]}, fh)
+        r = subprocess.run([sys.executable, "-m", "cobalto", "test", "--coverage", "--generate-only"],
+                           cwd=sql_project, env=ENV, capture_output=True, text=True)
+        if r.returncode != 0:
+            print(r.stdout + r.stderr)
+            return 2
+        sql_sources = sorted(os.path.relpath(f, tmp) for f in glob.glob(os.path.join(sql_project, "build", "*.cbl")))
+        jobs = [(project, d, s) for d in wanted for s in sources] + [(tmp, d, s) for d in wanted for s in sql_sources]
+        sources += sql_sources
         with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
             results = list(pool.map(lambda j: check(*j), jobs))
     failed = 0

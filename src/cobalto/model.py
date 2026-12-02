@@ -24,7 +24,19 @@ class Generated:
     inprog: dict = field(default_factory=dict)          # suite id -> file name of the original program
     case_kinds: dict = field(default_factory=dict)      # (suite id, case name) -> (kind, reasons)
     cov_map: dict = field(default_factory=dict)         # PROGRAM-ID -> coverage map (coverage.Plan.to_json)
+    # external suites left out of the run because they call a program that
+    # is not in the build (CBLT-W311): {id, file, description, calls, cases}
+    left_out: list = field(default_factory=list)
 
     @property
     def tests(self):
         return self.gen_files + self.legacy_files
+
+
+# The failed assert an in-program copy records when an SQL statement is
+# reached with no MOCK SQL and no precompiler ("exec_sql": "mock"): the
+# expected value, and the start of the description, which goes on with
+# "file:line". The generator writes them and the reader of results
+# recognizes them (CBLT-W310).
+SQL_NO_MOCK_EXPECTED = "a MOCK SQL for this statement"
+SQL_NO_MOCK_MESSAGE = "SQL without a MOCK at "

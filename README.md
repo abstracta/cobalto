@@ -85,7 +85,7 @@ What exists today, and how far each part has been verified:
 | Capability | Verification |
 |---|---|
 | COBOL 85 core (assertions, context, driver) | `cobc -fsyntax-only` with no errors or warnings in the eight strict dialects of GnuCOBOL. Compiled, linked and run with VSI COBOL on OpenVMS |
-| External and in-program suites, with mocks per test case (paragraphs, `CALL`, files, `EXEC SQL`, clock) | GnuCOBOL 3.2 on the seven example programs: 105 test cases, 415 asserts, 2 intentional failures, 6 skipped. 46 interface cases and 58 internal ones; the one test written in plain COBOL, without the DSL, is not classified. The SQL mock is not verified with a real precompiler |
+| External and in-program suites, with mocks per test case (paragraphs, `CALL`, files, `EXEC SQL`, clock) | GnuCOBOL 3.2 on the seven example programs: 105 test cases, 415 asserts, 2 intentional failures, 6 skipped. 46 interface cases and 58 internal ones; the one test written in plain COBOL, without the DSL, is not classified. Embedded SQL runs with no precompiler and no database: the copy carries its own `SQLCA` and a statement with no mock fails the test case (Cobalto's own tests, GnuCOBOL 3.2). The SQL mock is not verified with a real precompiler |
 | Portable coverage by statement, branch, condition and paragraph | GnuCOBOL 3.2. The Sonar report was checked with SonarQube Community; Sonar's COBOL analyzer (Enterprise edition) was not tried |
 | The same suite across dialects: profiles `gnucobol-ibm` and `gnucobol-mf` | With `-std=ibm` five more test cases fail and with `-std=mf` two more, because of rounding and the size and truncation of binary fields |
 | VS Code extension | macOS with GnuCOBOL 3.2, lldb-dap from Xcode and VS Code 1.147. On Linux, the debug adapter was verified over the protocol in a container |
@@ -109,7 +109,8 @@ The first release is 0.8.0, on PyPI, and every release is listed in the [changel
 |---|---|---|
 | Compilers | GnuCOBOL and VSI COBOL verified | Micro Focus and IBM Enterprise COBOL verified with a real run |
 | Remote builds | The ssh mechanics run against a local simulator | A build and a run over ssh on a real host |
-| SQL mock | Covered by Cobalto's own tests, never run through a precompiler | Verified with a real precompiler |
+| SQL mock | Runs without a precompiler (GnuCOBOL profiles); with a precompiler, covered by Cobalto's own tests but never run through one | Verified with a real precompiler |
+| Batch steps | A program runs whole with `RUN`, with its files, calls and clock replaced per test case; from the release after 0.8.0, `EXPECT RETURN-CODE` checks the return code it hands to the job step | A program tested as a job step, with fixture files in, golden files out and its return code ([#38](https://github.com/abstracta/cobalto/issues/38)) |
 | Free-format sources | Parsed; in-program mode not verified with a compiler | In-program mode verified on a free-format program |
 | VS Code extension | On the [Marketplace](https://marketplace.visualstudio.com/items?itemName=abstracta.vscode-cobalto) and [Open VSX](https://open-vsx.org/extension/abstracta/vscode-cobalto). Verified on macOS; on Linux, only the debug adapter | Verified end to end on Linux |
 | Windows | Not tried | Verified, or documented as not supported |

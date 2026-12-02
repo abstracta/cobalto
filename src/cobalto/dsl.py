@@ -14,6 +14,12 @@ MOCK_ON_RE = re.compile(r"^(READ|WRITE|REWRITE|DELETE|START|OPEN|CLOSE)(\s+AT\s+
 CLOCK_RE = re.compile(r"^\s*(DATE|DAY|TIME|DAY-OF-WEEK)(?:\s+(YYYYMMDD|YYYYDDD))?\s+('[^']*'|\"[^\"]*\")\s*$", re.I)
 VERIFY_KINDS = ("PARAGRAPH", "CALL", "READ", "WRITE", "REWRITE", "DELETE", "START", "OPEN", "CLOSE", "SQL", "CLOCK", "STOP")
 NO_NAME_KINDS = ("SQL", "CLOCK", "STOP")
+# The VERIFY counters of the in-program copy are PIC 9(COUNTER_DIGITS) and
+# stop at their largest value instead of wrapping to zero. A stopped
+# counter means "at least that many", so the largest count a VERIFY
+# accepts is one below it: no accepted count can match a stopped counter.
+COUNTER_DIGITS = 9
+MAX_VERIFY_COUNT = 10 ** COUNTER_DIGITS - 2
 COMMENT = re.compile(r"^(\s{6}\*|\s*\*>)")
 LIT = r"""('(?:[^']|'')*'|"(?:[^"]|"")*")"""
 QUOTED = re.compile(LIT)
@@ -28,6 +34,8 @@ EXPECT_RE = re.compile(
     r"|(?P<bool>TRUE|FALSE)"
     r"|(?P<fig>SPACES?|ZEROS?|ZEROES)"
     r"|(?P<val>.+)))\s*$", re.I)
+RC_WORD = re.compile(r"(?<![A-Za-z0-9-])RETURN-CODE(?![A-Za-z0-9-])", re.I)
+RC_SAVE = "CBLT-RC-SAVE"
 
 
 class DslError(CobaltoError):
@@ -107,12 +115,17 @@ def parse_verify(n, rest):
     toks = rest.split()
     if not toks or toks[0].upper() not in VERIFY_KINDS:
         raise DslError(n, "VERIFY needs PARAGRAPH, CALL, READ, WRITE, REWRITE, DELETE, START, OPEN, CLOSE, SQL, CLOCK or STOP")
-    kind, i, name = toks[0].upper(), 1, None
-    if len(toks) > 1 and not (kind in NO_NAME_KINDS and toks[1].upper() in ("NEVER", "HAPPENED")):
-        name, i = toks[1], 2
+    kind, name = toks[0].upper(), None
+    after = rest.strip()[len(toks[0]):].strip()
+    quoted = re.match(r"""^('[^']*'|"[^"]*")(.*)$""", after)
+    if quoted:
+        # a literal can hold spaces: VERIFY SQL 'UPDATE ACCOUNT' ...
+        name, after = quoted.group(1), quoted.group(2)
+    elif len(toks) > 1 and not (kind in NO_NAME_KINDS and toks[1].upper() in ("NEVER", "HAPPENED")):
+        name, after = toks[1], " ".join(toks[2:])
     if name is None and kind not in NO_NAME_KINDS:
         raise DslError(n, f"VERIFY {kind} needs a name")
-    tail = " ".join(toks[i:]).upper()
+    tail = " ".join(after.split()).upper()
     pats = [(r"^NEVER HAPPENED$", "exact", 0), (r"^HAPPENED ONCE$", "exact", 1),
             (r"^HAPPENED (\d+) TIMES?$", "exact", None),
             (r"^HAPPENED AT LEAST (\d+) TIMES?$", "atleast", None),
@@ -120,8 +133,11 @@ def parse_verify(n, rest):
     for pat, mode, cnt in pats:
         m = re.match(pat, tail)
         if m:
-            return Verify(kind=kind, name=name or "", mode=mode, line=n, text=rest,
-                          count=cnt if cnt is not None else int(m.group(1)))
+            count = cnt if cnt is not None else int(m.group(1))
+            if count > MAX_VERIFY_COUNT:
+                raise DslError(n, f"VERIFY: the count {count} is above {MAX_VERIFY_COUNT}, "
+                                  "the largest count a VERIFY can check")
+            return Verify(kind=kind, name=name or "", mode=mode, line=n, text=rest, count=count)
     raise DslError(n, "VERIFY: expected NEVER HAPPENED, HAPPENED ONCE, HAPPENED n TIMES, "
                       "HAPPENED AT LEAST n TIMES or HAPPENED NO MORE THAN n TIMES")
 
@@ -252,6 +268,40 @@ def parse_dsl(path):
     return s
 
 
+def mentions_return_code(text):
+    """Whether a line of COBOL names the RETURN-CODE special register,
+    outside its literals."""
+    return bool(RC_WORD.search(QUOTED.sub("", text)))
+
+
+def suite_uses_return_code(s):
+    """Whether a statement of the suite names RETURN-CODE: in its test
+    cases, BEFORE-EACH, AFTER-EACH or the body of a mock. RETURN-CODE is an
+    extension to COBOL 85, so the generators only add the statements that
+    keep it when the suite or the program under test already uses it."""
+    stmts = list(s.before) + list(s.after)
+    for c in s.cases:
+        stmts.extend(c.stmts)
+    for m in s.mocks:
+        stmts.extend(m.body)
+        for body in m.ops.values():
+            stmts.extend(body)
+    return any(isinstance(text, str) and mentions_return_code(text) for _, _, text in stmts)
+
+
+def lib_call(w, text, origin, indent=0):
+    """A CALL to Cobalto's library. With the compilers that have RETURN-CODE,
+    a CALL sets it to the return code of the called program, zero. When the
+    writer keeps it (w.keep_rc), it is saved before the CALL and restored
+    after, so that an assert does not change what the program under test
+    left in it."""
+    if w.keep_rc:
+        w.b(f"MOVE RETURN-CODE TO {RC_SAVE}", origin, indent)
+    w.b(text, origin, indent)
+    if w.keep_rc:
+        w.b(f"MOVE {RC_SAVE} TO RETURN-CODE", origin, indent)
+
+
 def gen_expect(w, origin, text):
     m = EXPECT_RE.match(text.strip())
     if not m:
@@ -269,22 +319,22 @@ def gen_expect(w, origin, text):
     if m.group("contain"):
         w.b(f"MOVE {m.group('cval').strip()} TO CBLT-EXP", origin)
         w.b(f"MOVE {subj} TO CBLT-ACT", origin)
-        w.b('CALL "CBLTCT" USING CBLT-CTX', origin)
+        lib_call(w, 'CALL "CBLTCT" USING CBLT-CTX', origin)
     elif m.group("numeric"):
         w.b(f"MOVE {m.group('nval').strip()} TO CBLT-EXP-NUM", origin)
         w.b(f"MOVE {subj} TO CBLT-ACT-NUM", origin)
-        w.b('CALL "CBLTEQN" USING CBLT-CTX', origin)
+        lib_call(w, 'CALL "CBLTEQN" USING CBLT-CTX', origin)
     elif m.group("gt") or m.group("lt"):
         val = (m.group("gval") or m.group("lval")).strip()
         w.b(f"COMPUTE CBLT-EXP-NUM = {val}", origin)
         w.b(f"MOVE {subj} TO CBLT-ACT-NUM", origin)
         prog = "CBLTGT" if m.group("gt") else "CBLTLT"
-        w.b(f'CALL "{prog}" USING CBLT-CTX', origin)
+        lib_call(w, f'CALL "{prog}" USING CBLT-CTX', origin)
     elif m.group("between"):
         w.b(f"COMPUTE CBLT-EXP-NUM = {m.group('b1').strip()}", origin)
         w.b(f"COMPUTE CBLT-EXP-NUM2 = {m.group('b2').strip()}", origin)
         w.b(f"MOVE {subj} TO CBLT-ACT-NUM", origin)
-        w.b('CALL "CBLTBT" USING CBLT-CTX', origin)
+        lib_call(w, 'CALL "CBLTBT" USING CBLT-CTX', origin)
     elif m.group("bool"):
         want = m.group("bool").upper()
         w.b(f"IF {subj}", origin)
@@ -293,25 +343,28 @@ def gen_expect(w, origin, text):
         w.b('MOVE "FALSE" TO CBLT-ACT', origin, 4)
         w.b("END-IF", origin)
         w.b(f'MOVE "{want}" TO CBLT-EXP', origin)
-        w.b(f'CALL "{"CBLTNE" if neg else "CBLTEQ"}" USING CBLT-CTX', origin)
+        lib_call(w, f'CALL "{"CBLTNE" if neg else "CBLTEQ"}" USING CBLT-CTX', origin)
     elif fig:
         if fig.startswith("SPACE"):
             w.b("MOVE SPACES TO CBLT-EXP", origin)
             w.b(f"MOVE {subj} TO CBLT-ACT", origin)
-            w.b(f'CALL "{"CBLTNE" if neg else "CBLTEQ"}" USING CBLT-CTX', origin)
+            lib_call(w, f'CALL "{"CBLTNE" if neg else "CBLTEQ"}" USING CBLT-CTX', origin)
         else:
             w.b("MOVE ZERO TO CBLT-EXP-NUM", origin)
             w.b(f"MOVE {subj} TO CBLT-ACT-NUM", origin)
-            w.b('CALL "CBLTEQN" USING CBLT-CTX', origin)
+            lib_call(w, 'CALL "CBLTEQN" USING CBLT-CTX', origin)
     else:
         val = m.group("val").strip()
         w.b(f"MOVE {val} TO CBLT-EXP", origin)
         w.b(f"MOVE {subj} TO CBLT-ACT", origin)
-        w.b(f'CALL "{"CBLTNE" if neg else "CBLTEQ"}" USING CBLT-CTX', origin)
+        lib_call(w, f'CALL "{"CBLTNE" if neg else "CBLTEQ"}" USING CBLT-CTX', origin)
 
 
-def gen_suite(s):
+def gen_suite(s, keep_rc=False):
+    """COBOL of an external suite. keep_rc: a program under test uses
+    RETURN-CODE (the suite itself is checked here)."""
     w = CobolWriter()
+    w.keep_rc = keep_rc or suite_uses_return_code(s)
     f = s.file
     w.a("IDENTIFICATION DIVISION.")
     w.a(f"PROGRAM-ID. {s.id}.")
@@ -320,6 +373,8 @@ def gen_suite(s):
     w.a("WORKING-STORAGE SECTION.")
     w.a("01  CBLT-CASE-NAME            PIC X(60).")
     w.a("01  CBLT-CASE-STAT            PIC X.")
+    if w.keep_rc:
+        w.a(f"01  {RC_SAVE}              PIC S9(9).")
     for n, _, text in s.ws:
         w.raw(text, (f, n))
     w.a("LINKAGE SECTION.")
@@ -329,6 +384,9 @@ def gen_suite(s):
     w.a("CBLT-MAIN.")
     for i, _ in enumerate(s.cases, 1):
         w.b(f"PERFORM CBLT-CASE-{i}")
+    if w.keep_rc:
+        # the return code of the last case must not become the exit code of the test binary
+        w.b("MOVE ZERO TO RETURN-CODE")
     w.b("EXIT PROGRAM.")
     w.a("CBLT-BEFORE.")
     for n, _, text in s.before:
@@ -348,6 +406,8 @@ def gen_suite(s):
         w.b("CBLT-CASE-STAT", o, 16)
         w.b('DISPLAY "CBLT-C|" CBLT-CASE-NAME', o)
         if not c.ignored:
+            if w.keep_rc:
+                w.b("MOVE ZERO TO RETURN-CODE", o)
             w.b("PERFORM CBLT-BEFORE", o)
             for n, kind, text in c.stmts:
                 if kind == "EXPECT":
