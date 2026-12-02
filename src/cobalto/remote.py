@@ -180,23 +180,28 @@ MANIFEST = "cblt-manifest.json"
 def write_manifest(stage, pname, prof, gen):
     """Leaves in build/remote/ what 'report' needs to read a results file
     that comes back from the host by hand: profile, format, suites (id,
-    file, description), which suites are in-program, and the kind of each
-    test case (interface or internal). It is not uploaded to the host."""
+    file, description), which suites are in-program, the kind of each test
+    case (interface or internal) and the suites left out of the run
+    (CBLT-W311), which the report counts as errors. It is not uploaded to
+    the host."""
     write_json(os.path.join(stage, MANIFEST),
                {"schema": SCHEMA, "cobalto": VERSION, "profile": pname, "results_format": prof["results_format"],
                 "suites": [[s.id, os.path.relpath(s.file), s.description] for s in gen.suites],
                 "inprog": {s.id: gen.inprog[s.id] for s in gen.suites if s.id in gen.inprog},
-                "case_kinds": [[su, ca, kind, reasons] for (su, ca), (kind, reasons) in gen.case_kinds.items()]})
+                "case_kinds": [[su, ca, kind, reasons] for (su, ca), (kind, reasons) in gen.case_kinds.items()],
+                "left_out": [dict(x, file=os.path.relpath(x["file"])) for x in gen.left_out]})
 
 
 def read_manifest(path):
     """Loads a manifest. Returns it with a Generated that holds what the
-    report needs: the suites, which ones are in-program and the kind of each
-    test case."""
+    report needs: the suites, which ones are in-program, the kind of each
+    test case and the suites left out of the run. A manifest written before
+    left_out existed has none."""
     with open(path, encoding="utf-8") as fh:
         man = json.load(fh)
     gen = Generated(suites=[SuiteRef(*x) for x in man["suites"]], inprog=dict(man.get("inprog", {})),
-                    case_kinds={(su, ca): (kind, reasons) for su, ca, kind, reasons in man.get("case_kinds", [])})
+                    case_kinds={(su, ca): (kind, reasons) for su, ca, kind, reasons in man.get("case_kinds", [])},
+                    left_out=list(man.get("left_out", [])))
     return man, gen
 
 

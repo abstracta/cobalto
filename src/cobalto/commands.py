@@ -65,7 +65,7 @@ def cmd_report(a):
             if "CBLT-RUN-OK" not in screen:
                 rc = 1
         print(f"Cobalto {VERSION}  profile: {man['profile']}  (results returned from the host)")
-        print("Suites: " + ", ".join(s.id for s in gen.suites))
+        print("Suites: " + (", ".join(s.id for s in gen.suites) or "none"))
         print(f"Results: {a.results}" + (f"  screen: {a.output}" if a.output else ""))
         return report(gen, prof, {"build": build}, build, a.results, outputs, rc, a.verbose, man["profile"])
 
@@ -82,7 +82,8 @@ def cmd_test(a):
         gen = generate(cfg, prof, a.filter, coverage)
         print(f"Cobalto {VERSION}  profile: {pname}" + ("  (remote)" if remote else "")
               + ("  portable coverage" if coverage else ""))
-        print("Suites: " + ", ".join(s.id for s in gen.suites))
+        # none when every suite asked for was left out (CBLT-W311)
+        print("Suites: " + (", ".join(s.id for s in gen.suites) or "none"))
         fmt = template_fields(cfg, gen)
 
         # 3 and 4. compile and run, here or on the host

@@ -371,6 +371,56 @@ class BuildRunTest(unittest.TestCase):
         self.assertEqual((run["suites"][0]["file"], run["suites"][0]["description"]), ("", ""))
         self.assertEqual(run["missing_suites"], 0)
 
+    def test_suite_that_ran_was_not_left_out(self):
+        self.assertIsNone(self.run_model()["suites"][0]["left_out"])
+
+
+# An external suite that generating left out of the run because it calls a
+# program that is not in the build (CBLT-W311).
+LEFT_OUT = {"id": "TSTAEXT", "file": "tests/A.cblt", "description": "Calls the debit",
+            "calls": [{"where": "tests/A.cblt:10", "call": "CALL 'ACCTUPD'", "program": "src/ACCTUPD.cbl"}],
+            "cases": [{"name": "the debit returns zero", "ignored": False}, {"name": "an ignored case", "ignored": True}]}
+
+
+class LeftOutSuiteTest(unittest.TestCase):
+    def run_model(self, records=None):
+        records = [r for r in RATES if not r.startswith("A|F")] if records is None else records
+        gen = Generated(suites=[SuiteRef("TSTRATES", "tests/RATES.cblt", "Rates by amount")], left_out=[LEFT_OUT])
+        return build_run(gen, parse_results(records), {}, 0, records, "gnucobol")
+
+    def test_it_is_an_error_and_the_run_is_not_ok(self):
+        run = self.run_model()
+        self.assertEqual((run["totals"]["errors"], run["totals"]["cases"], run["ok"]), (1, 3, False))
+
+    def test_it_is_not_a_suite_that_never_started(self):
+        run = self.run_model()
+        self.assertEqual(run["missing_suites"], 0)
+        self.assertNotIn("CBLT-W301", [w["code"] for w in run["warnings"]])
+
+    def test_it_comes_after_the_suites_that_ran_with_no_cases_and_did_not_end(self):
+        suite = self.run_model()["suites"][-1]
+        self.assertEqual((suite["id"], suite["file"], suite["description"], suite["ended"], suite["in_program"],
+                          suite["cases"]),
+                         ("TSTAEXT", os.path.join("tests", "A.cblt"), "Calls the debit", False, False, []))
+
+    def test_left_out_says_why_and_keeps_the_declared_cases(self):
+        left_out = self.run_model()["suites"][-1]["left_out"]
+        self.assertEqual(left_out["cases"], LEFT_OUT["cases"])
+        self.assertEqual(left_out["warnings"], [{
+            "code": "CBLT-W311",
+            "message": "TSTAEXT is left out of the run and counts as an error: tests/A.cblt:10 has CALL 'ACCTUPD', "
+                       "and src/ACCTUPD.cbl is not in the build (CBLT-W309)"}])
+
+    def test_it_is_warned_with_w311(self):
+        run = self.run_model()
+        self.assertEqual(run["warnings"], run["suites"][-1]["left_out"]["warnings"])
+
+    def test_a_run_where_every_suite_was_left_out_is_still_an_error(self):
+        gen = Generated(left_out=[LEFT_OUT])
+        run = build_run(gen, [], {}, 0, ["S|00000|00000|00000"], "gnucobol")
+        self.assertEqual(([s["id"] for s in run["suites"]], run["totals"]["errors"], run["ok"]),
+                         (["TSTAEXT"], 1, False))
+
 
 class ErrorRunTest(unittest.TestCase):
     """The model of a run that stopped with an error before reading results."""
