@@ -11,16 +11,18 @@ import support
 from support import TempDirTestCase, fixed, line_of, statement, text_of
 
 from cobalto import cobparse
+from cobalto.cobolgen import width
 from cobalto.cobparse import TERMINATORS, VERBS, ParseError, Program, describe, summary
 
 
 def card(code, indicator=" ", sequence="", identification=""):
     """One fixed-format line from its areas: sequence (columns 1-6),
     indicator (7), code (8-72, given relative to column 8) and
-    identification (73-80)."""
+    identification (73-80). Columns are bytes, as the compiler counts
+    them: the code is padded to its 72nd byte."""
     line = sequence.ljust(6)[:6] + indicator + code
     if identification:
-        line = line.ljust(72) + identification
+        line += " " * (72 - width(line)) + identification
     return line
 
 
@@ -132,6 +134,33 @@ class FixedFormatTest(TempDirTestCase):
         move = prog.tokens[statement(prog, "MOVE").start]
         self.assertEqual((move.line, move.col, move.end_col), (9, 12, 15))
 
+    def test_identification_area_starts_at_the_73rd_byte(self):
+        # 72 bytes and 67 characters: Ñ and Ú take two bytes each, so the
+        # compiler reads STOP RUN in columns 73-80 and ignores it
+        prog = self.parse_cards([card('    MOVE "AÑO ÑANDÚ ÑOÑO" TO WS-MSG', identification="STOP RUN"),
+                                 card("    GOBACK.")])
+        self.assertEqual(verbs(prog), ["MOVE", "GOBACK"])
+        self.assertEqual(text_of(prog, statement(prog, "MOVE")), 'MOVE "AÑO ÑANDÚ ÑOÑO" TO WS-MSG')
+
+    def test_literal_continued_after_text_outside_ascii_ends_its_line_at_column_72(self):
+        # the literal takes the spaces up to column 72, counted in bytes, and
+        # not the identification area, which the in-program copy would move
+        first = '    MOVE "AÑO ÑANDÚ'
+        prog = self.parse_cards([card(first, identification="CARD0009"),
+                                 card('    "ÑU" TO WS-MSG.', indicator="-"),
+                                 card("    GOBACK.")])
+        spaces = " " * (72 - width(" " * 7 + first))
+        literals = [t.text for t in prog.tokens if t.kind == "lit"]
+        self.assertEqual(literals, ['"AÑO ÑANDÚ' + spaces + 'ÑU"'])
+
+    def test_tokens_after_text_outside_ascii_keep_their_place_in_the_line(self):
+        # token columns index the text of the line, in characters, so the
+        # in-program copy can cut a line at a token
+        prog = self.parse_cards([card('    MOVE "ÑANDÚ" TO WS-MSG', identification="CARD0009")])
+        line = prog.line_by_no[9].text
+        found = [line[t.col - 1:t.end_col] for t in prog.tokens if t.line == 9]
+        self.assertEqual(found, ["MOVE", '"ÑANDÚ"', "TO", "WS-MSG"])
+
     def test_physical_lines_keep_their_number_and_kind(self):
         prog = self.parse_cards([card(" a note", indicator="*"), "",
                                  card('    MOVE "ab'), card('    "cd" TO WS-MSG.', indicator="-")])
@@ -145,6 +174,19 @@ class ClassifyTest(unittest.TestCase):
     def test_code_area_is_columns_8_to_72(self):
         raw = "000100" + " " + "X" * 65 + "IGNORED!"
         self.assertEqual(cobparse.classify(raw, "fixed"), ("code", "X" * 65, 8))
+
+    def test_code_area_ends_at_the_72nd_byte(self):
+        # GnuCOBOL 3.2 cuts a fixed-format line at its 72nd byte: 76 bytes
+        # in 72 characters leave RUN in the identification area
+        code = 'DISPLAY "ÑÑÑÑ"'.ljust(57) + "STOP"
+        raw = " " * 7 + code + " RUN"
+        self.assertEqual((len(raw), width(raw)), (72, 76))
+        self.assertEqual(cobparse.classify(raw, "fixed"), ("code", code, 8))
+
+    def test_a_character_cut_by_column_72_is_not_code(self):
+        # its first byte is in column 72 and its second in column 73
+        raw = " " * 7 + "X" * 64 + "Ñ" + "ABCDEFG"
+        self.assertEqual(cobparse.classify(raw, "fixed"), ("code", "X" * 64, 8))
 
     def test_line_shorter_than_the_indicator_is_blank(self):
         self.assertEqual(cobparse.classify("00010", "fixed")[0], "blank")

@@ -205,6 +205,17 @@ def detect_format(text_lines):
     return "fixed"
 
 
+def fixed_code(text):
+    """The code area of a fixed-format line, columns 8 to 72. The compiler
+    counts columns in bytes (GnuCOBOL 3.2 cuts a line at its 72nd byte),
+    so the area ends at the 72nd byte of the line in UTF-8, and a character
+    cut by that column is left out: the cut of cobolgen.cut, written here
+    so that the parser imports nothing. It starts at the 8th character:
+    token columns are positions in the text of the line, which the
+    in-program copy cuts at a token."""
+    return text.encode("utf-8")[:72].decode("utf-8", "ignore")[7:]
+
+
 def classify(raw, fmt):
     """Return (kind, code, code_col) for a physical line."""
     text = raw.expandtabs(8).rstrip("\n").rstrip()
@@ -212,7 +223,7 @@ def classify(raw, fmt):
         if len(text) <= 6 or not text[6:].strip():
             return "blank", "", 8
         ind = text[6]
-        code = text[7:72]
+        code = fixed_code(text)
         if ind in "*/":
             return "comment", "", 8
         if ind in "Dd":
