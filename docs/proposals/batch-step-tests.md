@@ -17,7 +17,7 @@ The background is in [design.md](../design.md), sections 6 (in-program mode) and
 
 What we recommend:
 
-1. **Build it on in-program mode**, as two new forms of statements the DSL already has: `MOCK FILE f FROM 'path'` and `EXPECT FILE f TO MATCH 'path'`. They work per test case and combine with `MOCK CLOCK`, `MOCK CALL` and `MOCK SQL`, which a golden file needs to stay the same from one day to the next (section 3).
+1. **Build it on in-program mode**, as two new forms of statements the DSL already has: `MOCK FILE f FROM 'path'` and `EXPECT FILE f TO MATCH 'path'`, with `EXPECT FILE f TO BE EMPTY` for an output that must stay empty. They work per test case and combine with `MOCK CLOCK`, `MOCK CALL` and `MOCK SQL`, which a golden file needs to stay the same from one day to the next (section 3).
 2. **Compare in generated COBOL** inside the in-program copy, with one assert per comparison, through the existing results protocol. The CLI checks fixtures and golden files before the run. When the captured output is on this machine, it also adds a diff by record and field after the run (section 4). Nothing in `src/cobalto/lib/` changes, and the results file gets no new record type.
 3. **Bind every generated data file through a logical name** of at most eight characters (`CBLT0001`), and let the profile decide what that name points to: an environment variable `DD_CBLT0001` with GnuCOBOL, a `DEFINE` in the DCL run script on OpenVMS, a DD statement in JCL on z/OS (section 5).
 4. **Start with sequential files and fixed-length records.** Variable-length records, indexed and relative files, files updated in place, and remote hosts come in later phases. Each phase has its open points listed here (sections 6 and 9).
@@ -36,7 +36,7 @@ Today the first test case of `examples/tests/LOANBTCH.cblt` feeds the loan maste
            END-MOCK
            RUN
            EXPECT FILE DEBIT-FILE TO MATCH 'tests/data/debits-2026-03.txt'
-           EXPECT FILE REJECT-FILE TO MATCH 'tests/data/empty.txt'
+           EXPECT FILE REJECT-FILE TO BE EMPTY
            EXPECT RETURN-CODE TO BE NUMERIC 0
 ```
 
@@ -92,9 +92,13 @@ MOCK FILE file-name FROM [BINARY] 'path' [RECORD n]
 
 ```
 EXPECT FILE file-name TO MATCH [BINARY] 'path' [RECORD n] [LAYOUT item ...]
+EXPECT FILE file-name TO BE EMPTY
 ```
 
-- **Capture.** When a test case has an `EXPECT FILE f`, the file `f` is captured for the whole case, from its first statement, even though the `EXPECT` comes after `RUN`. Its `OPEN`, `WRITE` and `CLOSE` go to a capture file instead of the file the program names. If a `MOCK FILE f` with `ON WRITE` is also active, its block still runs after the record is captured. `LOANBTCH.cblt` keeps working unchanged: its `BEFORE-EACH` captures into `WS-DEBIT-CAP`.
+- **Why `EXPECT`.** In the DSL, `EXPECT` checks a state, such as the value of a field or `RETURN-CODE` after `RUN`, and `VERIFY` counts events (`VERIFY READ f HAPPENED n TIMES`). An output file is what the step leaves behind, like its return code, so both are checked with `EXPECT`. The number of `WRITE`s stays with `VERIFY WRITE`.
+- **Capture.** When a test case has an `EXPECT FILE f`, the file `f` is captured for the whole case, from its first statement, even though the `EXPECT` comes after `RUN`. Its `OPEN`, `WRITE` and `CLOSE` go to a capture file instead of the file the program names. If a `MOCK FILE f` with `ON WRITE` is also active, its block still runs after the record is captured. `LOANBTCH.cblt` keeps working unchanged: its `BEFORE-EACH` captures into `WS-DEBIT-CAP`. Since a statement after `RUN` changes how the case runs from its start, `-v` lists the files each case captures.
+- **`TO BE EMPTY`.** It passes when the capture has no records, which is also the case of a file the program never opened (rule 5 of section 4.4). It saves an empty golden file for the usual reject or error file of a step. When it fails, it says how many records were captured, and the diff of section 4.5 shows the first ones. `--update-golden` does not change it: there is no golden file to write, and the suite is not rewritten, so it stays a failure for a person to look at.
+- **Fields that change on every run (not in phase 1).** A golden file only works when the output is the same from one run to the next. `MOCK CLOCK`, `MOCK CALL` and `MOCK SQL` fix most of what changes, but a field whose value the suite does not control would make the comparison fail every time. A later clause, `IGNORING item ...`, would leave out the columns of the named layout fields. It names fields rather than columns, so it keeps working when a layout changes. The verb `MATCH` leaves room for it.
 - **Comparison.** At the point where the `EXPECT FILE` appears, the capture is compared with the golden file, record by record. The rules are in section 4.4.
 - **Which files.** In phase 1, a sequential file that the program opens `OUTPUT` or `EXTEND`. The capture starts empty in each case, so for `EXTEND` the golden file holds the records this run appended.
 - **`LAYOUT`.** It names the records that describe the content, for the diff only (section 4.5). Without it, the CLI uses the `01` records of the `FD` and the `FROM` items of the program's `WRITE` statements on that file.
@@ -131,7 +135,7 @@ Two consequences to state in the reference:
 cobalto test --update-golden
 ```
 
-After the run, for each `EXPECT FILE` that failed, the CLI writes the captured output over the golden file and lists every file it wrote under a new warning code. The run still reports those cases as failed: an update never turns a failure into a pass in the same run. The next run compares against the new files. A golden file that does not exist is an error before the run (section 7), except with `--update-golden`, which creates it.
+After the run, for each `EXPECT FILE ... TO MATCH` that failed, the CLI writes the captured output over the golden file and lists every file it wrote under a new warning code. The run still reports those cases as failed: an update never turns a failure into a pass in the same run. The next run compares against the new files. A golden file that does not exist is an error before the run (section 7), except with `--update-golden`, which creates it.
 
 This is the file counterpart of `cobalto suggest --fill-expected`: it records what the program does today, for a person to review in the diff of the commit. It needs the captures on this machine, so in phase 1 it works with local profiles only.
 
@@ -392,7 +396,7 @@ These are tentative codes. Each would get a scenario in `tests/cli/selftest.py` 
 | `E408` | A fixture or golden file does not exist or cannot be read (with `--update-golden`, a missing golden file is created instead) |
 | `E409` | The record length of the file cannot be computed from its `FD`: add `RECORD n` |
 | `E410` | A data file does not fit the record: a line longer than the record, a size that is not a multiple of it, a character the host's code page cannot hold. With the file and the line |
-| `E411` | `FROM` or `MATCH` on an organization or open mode the current phase does not support |
+| `E411` | `FROM`, `MATCH` or `EMPTY` on an organization or open mode the current phase does not support |
 | `W309` | `--update-golden` rewrote a golden file (one per file) |
 | `W310` | An `EXPECT FILE` failed and its capture is not on this machine: only the first difference is shown |
 
@@ -415,7 +419,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 ## 9. Phases
 
 1. **Phase 1, local GnuCOBOL and `remote-sim`.**
-   - In the DSL: `MOCK FILE ... FROM` and `EXPECT FILE ... TO MATCH`.
+   - In the DSL: `MOCK FILE ... FROM`, `EXPECT FILE ... TO MATCH` and `EXPECT FILE ... TO BE EMPTY`.
    - In the generated copy: the `SELECT`s, `FD`s, captures and comparison, the open-state tracking, and captures that stop at the first stop.
    - In the CLI: the layout calculator, the check and conversion of data files, the bindings through `DD_`, the field diff, `--update-golden`, and the messages of section 7.
    - Tests: unit tests per module, scenarios per code, the dialect check on a copy with generated files, and an interface case of `LOANBTCH.cblt` rewritten with a fixture and golden files. A `CHANGELOG.md` entry.
@@ -425,7 +429,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 
 ## 10. Open questions
 
-1. **Syntax.** Is `EXPECT FILE f TO MATCH 'g'` the right form, or `VERIFY FILE`, since it is about what the program did?
+1. **Syntax.** Decided: `EXPECT FILE f TO MATCH 'g'`, not `VERIFY FILE`, plus `EXPECT FILE f TO BE EMPTY`, with `IGNORING` left for later (section 2.2).
 2. **Placement.** Should `EXPECT FILE` also be valid in `AFTER-EACH`?
 3. **Characters.** Should text fixtures be limited to ASCII in phase 1?
 4. **Diff size.** How many differing records should the console show (we suggest 3), and how many should `results.json` keep (we suggest 100)?
