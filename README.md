@@ -110,6 +110,8 @@ The first release is 0.8.0, on PyPI, and every release is listed in the [changel
 | Compilers | GnuCOBOL and VSI COBOL verified | Micro Focus and IBM Enterprise COBOL verified with a real run |
 | Remote builds | The ssh mechanics run against a local simulator | A build and a run over ssh on a real host |
 | SQL mock | Covered by Cobalto's own tests, never run through a precompiler | Verified with a real precompiler |
+| SQL without a precompiler | `MOCK SQL` leaves the `EXEC SQL` in the copy of the program, so testing it still needs the site's precompiler | A program with `EXEC SQL` tested with GnuCOBOL, with no precompiler and no database ([#40](https://github.com/abstracta/cobalto/issues/40)) |
+| Batch steps | A program runs whole with `RUN`, with its files, calls and clock replaced per test case; from the release after 0.8.0, `EXPECT RETURN-CODE` checks the return code it hands to the job step | A program tested as a job step, with fixture files in, golden files out and its return code ([#38](https://github.com/abstracta/cobalto/issues/38)) |
 | Free-format sources | Parsed; in-program mode not verified with a compiler | In-program mode verified on a free-format program |
 | VS Code extension | On the [Marketplace](https://marketplace.visualstudio.com/items?itemName=abstracta.vscode-cobalto) and [Open VSX](https://open-vsx.org/extension/abstracta/vscode-cobalto). Verified on macOS; on Linux, only the debug adapter | Verified end to end on Linux |
 | Windows | Not tried | Verified, or documented as not supported |
