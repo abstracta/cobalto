@@ -15,8 +15,11 @@ def failure_text(case):
 
 
 def suite_error(s):
-    """Why a suite counts as an error, or None: it aborted, or asserts failed
-    after its log was full and their detail did not arrive."""
+    """Why a suite counts as an error, or None: it was left out of the run,
+    it aborted, or asserts failed after its log was full and their detail
+    did not arrive."""
+    if s.get("left_out"):
+        return "; ".join(f'{w["code"]}: {w["message"]}' for w in s["left_out"]["warnings"])
     if not s["ended"]:
         return "The test aborted before finishing"
     if s.get("unlogged_failures"):
@@ -25,11 +28,25 @@ def suite_error(s):
     return None
 
 
+def left_out_cases(s):
+    """The test cases a suite left out of the run declares, as the reports
+    list them: each one an error, or skipped if it is ignored. If none of
+    them would have run, one more case named after the suite carries the
+    error, so that the suite never reads as a pass."""
+    cases = list(s["left_out"]["cases"])
+    if all(c["ignored"] for c in cases):
+        cases.append({"name": s["id"], "ignored": False})
+    return cases
+
+
 def render_console(run, verbose):
     """Console lines of a run: suites, test cases, warnings and totals."""
     L = [""]
     for s in run["suites"]:
         L.append(f"  {s['id']}" + (f"  {s['description']}" if s["description"] else ""))
+        if s.get("left_out"):
+            L.append("    ERROR left out of the run: it calls a program that is not in the build (CBLT-W311)")
+            continue
         for c in s["cases"]:
             if c["implicit"] and not s["ended"]:
                 continue
@@ -54,7 +71,7 @@ def render_console(run, verbose):
         elif suite_error(s):
             L.append(f"    ERROR {suite_error(s)}")
     L += ["  " + f"{w['code']}: {w['message']}" for w in run["warnings"]
-          if w["code"] in ("CBLT-W301", "CBLT-W307", "CBLT-W308", "CBLT-W310")]
+          if w["code"] in ("CBLT-W301", "CBLT-W307", "CBLT-W308", "CBLT-W310", "CBLT-W311")]
     if run["stderr"]:
         L.append("  stderr of the executable:")
         L += [f"    > {line}" for line in run["stderr"]]
@@ -84,7 +101,9 @@ def write_junit(run, path):
     has a single testsuite, cobalto, with one testcase named after the
     error code and an <error> with its message; after a build failure, its
     text lists the compile errors, one CBLT-E201 line each, or holds the
-    compiler's output."""
+    compiler's output. A suite left out of the run (CBLT-W311) lists the
+    test cases it declares, each with an <error> that says why, or
+    <skipped/> if it is ignored."""
     L = ['<?xml version="1.0" encoding="UTF-8"?>', "<testsuites>"]
     error = run.get("error")
     if error:
@@ -96,6 +115,18 @@ def write_junit(run, path):
         L.append("    </testcase>")
         L.append("  </testsuite>")
     for s in run["suites"]:
+        if s.get("left_out"):
+            rows = left_out_cases(s)
+            nskip = sum(1 for c in rows if c["ignored"])
+            L.append(f'  <testsuite name="{xml_attr(s["id"])}" tests="{len(rows)}" '
+                     f'failures="0" errors="{len(rows) - nskip}" skipped="{nskip}">')
+            for c in rows:
+                L.append(f'    <testcase name="{xml_attr(c["name"])}" classname="{xml_attr(s["id"])}">')
+                L.append("      <skipped/>" if c["ignored"] else
+                         f'      <error message="{xml_attr(suite_error(s))}" type="CBLT-W311"/>')
+                L.append("    </testcase>")
+            L.append("  </testsuite>")
+            continue
         cases = s["cases"]
         nfail = sum(1 for c in cases if any(a["status"] == "failed" for a in c["asserts"]))
         nskip = sum(1 for c in cases if c["status"] == "skipped")
@@ -136,7 +167,9 @@ def write_sonar_tests(run, path):
     requires a duration in milliseconds; Cobalto does not time each case
     and writes 0. Paths are relative to the folder of cblt.json, which must
     be listed in sonar.tests. A run that stopped with an error has no suite
-    file to put a test case in, and writes the report with no files."""
+    file to put a test case in, and writes the report with no files. A suite
+    left out of the run (CBLT-W311) lists the test cases it declares, each
+    with an <error>, or <skipped> if it is ignored."""
     by_file = {}
     for s in run["suites"]:
         by_file.setdefault(s["file"] or s["id"], []).append(s)
@@ -145,6 +178,14 @@ def write_sonar_tests(run, path):
         L.append(f'  <file path="{xml_attr(f)}">')
         for s in by_file[f]:
             error = suite_error(s)
+            if s.get("left_out"):
+                for c in left_out_cases(s):
+                    name = c["name"] if len(by_file[f]) == 1 else f'{s["id"]}: {c["name"]}'
+                    L.append(f'    <testCase name="{xml_attr(name)}" duration="0">')
+                    L.append('      <skipped message="IGNORE"/>' if c["ignored"] else
+                             f'      <error message="{xml_attr(error)}"/>')
+                    L.append("    </testCase>")
+                continue
             for i, c in enumerate(s["cases"]):
                 name = c["name"] if len(by_file[f]) == 1 else f'{s["id"]}: {c["name"]}'
                 failed = any(a["status"] == "failed" for a in c["asserts"])

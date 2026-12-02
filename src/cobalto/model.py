@@ -24,6 +24,9 @@ class Generated:
     inprog: dict = field(default_factory=dict)          # suite id -> file name of the original program
     case_kinds: dict = field(default_factory=dict)      # (suite id, case name) -> (kind, reasons)
     cov_map: dict = field(default_factory=dict)         # PROGRAM-ID -> coverage map (coverage.Plan.to_json)
+    # external suites left out of the run because they call a program that
+    # is not in the build (CBLT-W311): {id, file, description, calls, cases}
+    left_out: list = field(default_factory=list)
 
     @property
     def tests(self):

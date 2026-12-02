@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The CLI of this working copy, without installing it: every process this
@@ -1341,6 +1342,71 @@ def w309(p):
     sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
 
 
+# An external suite that calls the debit program through its interface,
+# which the build without a precompiler does not have (CBLT-W309).
+SUITE_CALLS_SQL = """\
+       TESTSUITE TSTAEXT 'Calls the debit through its interface'
+
+       WORKING-STORAGE SECTION.
+       01  T-ID                      PIC X(10) VALUE 'ACC0000001'.
+       01  T-AMOUNT                  PIC S9(9)V99 PACKED-DECIMAL
+                                     VALUE 100.
+       01  T-RC                      PIC 9(2).
+
+       TESTCASE 'the debit returns zero'
+           CALL
+               'ACCTUPD' USING T-ID T-AMOUNT T-RC
+           EXPECT T-RC TO BE NUMERIC 0
+"""
+
+
+@scenario("W311", "an external suite that calls a program left out of the build is left out of the run, "
+                  "and the suites after it still run",
+          rc=1,
+          expect=("CBLT-W311: TSTAEXT is left out of the run and counts as an error: tests/A.cblt:10 has "
+                  "CALL 'ACCTUPD', and src/ACCTUPD.cbl is not in the build (CBLT-W309)",
+                  "Suites: TSTCALC, TSTZ\n", "PASS  two plus three is five", "PASS  still runs",
+                  "ERROR left out of the run: it calls a program that is not in the build (CBLT-W311)",
+                  "Cases: 2  Asserts: 2  Failures: 0  Skipped: 0  Errors: 1"),
+          absent=("CBLT-W301", "not found", "aborted"))
+def w311(p):
+    """The suite that calls the program comes first (tests/A.cblt): at run
+    time its CALL would stop the process before the other two. The JUnit
+    report lists its test case with the error, so no reader sees it pass."""
+    base_project(p)
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
+    p.write("tests/A.cblt", SUITE_CALLS_SQL)
+    p.write("tests/Z.cblt", """\
+       TESTSUITE TSTZ 'Runs after the suite left out'
+
+       WORKING-STORAGE SECTION.
+       01  WS-X                      PIC X VALUE "A".
+
+       TESTCASE 'still runs'
+           EXPECT WS-X TO BE 'A'
+""")
+    r = subprocess.run([*CLI, "test"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1, r.stdout + r.stderr
+    junit = ET.parse(os.path.join(p.root, "build", "junit.xml")).getroot()
+    case = junit.find("testsuite[@name='TSTAEXT']/testcase[@name='the debit returns zero']")
+    assert case is not None and case.find("error").get("type") == "CBLT-W311", ET.tostring(junit)
+    with open(os.path.join(p.root, "build", "results.json"), encoding="utf-8") as fh:
+        run = json.load(fh)
+    left = [s for s in run["suites"] if s["left_out"]]
+    assert not run["ok"] and [s["id"] for s in left] == ["TSTAEXT"] and left[0]["cases"] == [], run
+
+
+@scenario("W311-FILTER", "--filter on the one suite left out of the run: nothing runs, and it is still an error",
+          args=("test", "--filter", "TSTAEXT"), rc=1,
+          expect=("CBLT-W311: TSTAEXT", "Suites: none\n",
+                  "ERROR left out of the run", "Cases: 0  Asserts: 0  Failures: 0  Skipped: 0  Errors: 1"),
+          absent=("CBLT-E100", "CBLT-W301"))
+def w311_filter(p):
+    base_project(p)
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
+    p.write("tests/A.cblt", SUITE_CALLS_SQL)
+
+
 @scenario("W310", "an SQL statement reached with no MOCK SQL fails its case and ends it; a cursor loop does not hang",
           rc=1,
           expect=("CBLT-W310", "TSTLIST, test case 'the fetch has no mock'", "ACCTLIST.cbl:", "FETCH C1 INTO :WS-ID",
@@ -1423,6 +1489,42 @@ def e500(p):
           expect=("CBLT-E501", "remote-sim"))
 def e501(p):
     base_project(p)
+
+
+@scenario("E502", "debug of an external suite left out of the run because it calls a program left out of the build",
+          args=("debug", "--suite", "tstaext"), rc=2,
+          expect=("CBLT-W311: TSTAEXT is left out of the run",
+                  "CBLT-E502: debug: suite 'TSTAEXT' cannot be debugged with profile 'gnucobol-debug': it is left "
+                  "out of the run because the build does not include src/ACCTUPD.cbl, which it calls (CBLT-W311)"),
+          absent=("CBLT-E500", "does not exist", "debugging TSTAEXT"))
+def e502(p):
+    """The suite exists, so the error is not E500: it is left out with this
+    profile, and nothing is compiled for it. debug lists the suites with a
+    pass whose warnings are muted, so each warning comes out once, and
+    CBLT-W311 only for the suite it debugs."""
+    base_project(p)
+    sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
+    p.write("tests/A.cblt", SUITE_CALLS_SQL)
+    # an in-program suite whose MOCK SQL has nothing to mock (CBLT-W304)
+    p.write("tests/NOSQL.cblt", suite_in("""\
+       TESTCASE 'mocked sql without sql'
+           MOCK SQL
+               CONTINUE
+           END-MOCK
+           PERFORM 4000-INC
+           EXPECT WS-COUNT TO BE NUMERIC 1
+""").replace("TSTCALCI", "TSTNOSQL"))
+
+    def debug(suite):
+        return subprocess.run([*CLI, "debug", "--suite", suite], cwd=p.root, capture_output=True, text=True,
+                              timeout=600)
+    r = debug("TSTCALC")
+    # with the colon: W309 names CBLT-W311 in its text, and W311 names CBLT-W309
+    counts = [r.stderr.count(code) for code in ("CBLT-W309:", "CBLT-W304:", "CBLT-W311:")]
+    assert r.returncode == 0 and "debugging TSTCALC" in r.stdout and counts == [1, 1, 0], r.stdout + r.stderr
+    r = debug("TSTAEXT")
+    counts = [r.stderr.count(code) for code in ("CBLT-W309:", "CBLT-W304:", "CBLT-W311:", "CBLT-E502:")]
+    assert r.returncode == 2 and counts == [1, 1, 1, 1], r.stdout + r.stderr
 
 
 # --- E6xx / W60x: suggest -------------------------------------------------

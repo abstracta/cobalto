@@ -1,4 +1,5 @@
 """Message catalog, versions and the JSON output channel of the Cobalto CLI."""
+import contextlib
 import json
 import sys
 
@@ -29,8 +30,9 @@ MESSAGES = {
     "W306": "no coverage records (C|...) arrived: no instrumented program reached EXIT PROGRAM or GOBACK, or the library has no CBLTCOV",
     "W307": "{n} assert record(s) arrived cut at column {col} (a complete one reaches at least column 141): the description is missing and the values may be incomplete; copy the content without trimming the lines",
     "W308": "{suite} ran {asserts} assert(s) and {failed} failed, but the detail of only {logged} arrived: the log of a suite keeps 500 entries (asserts plus test cases) and the rest are counted with no detail; split the suite",
-    "W309": "{program} contains EXEC SQL and the profile has no precompiler (\"exec_sql\": \"mock\"): it is left out of the build; in-program suites test it with MOCK SQL, and an external suite that calls it stops at run time",
+    "W309": "{program} contains EXEC SQL and the profile has no precompiler (\"exec_sql\": \"mock\"): it is left out of the build; in-program suites test it with MOCK SQL, and an external suite that calls it by a literal name is left out of the run (CBLT-W311)",
     "W310": "{suite}, test case '{case}': the SQL statement at {where} was reached with no MOCK SQL ({sql}); the case failed and stopped there",
+    "W311": "{suite} is left out of the run and counts as an error: {where} has {call}, and {program} is not in the build (CBLT-W309)",
     "E400": "program under test '{name}' not found for {file} (searched by PROGRAM-ID and file name in {patterns})",
     "E401": "MOCK/VERIFY PARAGRAPH: paragraph '{name}' does not exist in {program} (or it is a SECTION)",
     "E402": "MOCK/VERIFY CALL: there is no CALL to '{name}' in {program}",
@@ -41,6 +43,7 @@ MESSAGES = {
     "E407": "MOCK and VERIFY are only valid in a suite with PROGRAM (in-program mode): {file}:{line}",
     "E500": "debug: suite '{suite}' does not exist; available: {available}",
     "E501": "debug: profile '{profile}' is remote; a local profile with -g is needed (for example gnucobol-debug)",
+    "E502": "debug: suite '{suite}' cannot be debugged with profile '{profile}': it is left out of the run because the build does not include {programs}, which it calls (CBLT-W311); a program with EXEC SQL is tested with an in-program suite (PROGRAM and MOCK SQL)",
     "E600": "suggest: no AI backend ({detail}); see the \"ai\" field in cblt.json or --backend",
     "E601": "suggest: the {backend} backend failed: {detail}",
     "E602": "suggest: the model's answer contains no suite (TESTSUITE); saved to {path}",
@@ -85,8 +88,26 @@ def compile_error_line(detail):
 
 
 def warn(code, **kw):
-    """Prints a warning from the catalog on stderr."""
-    print(msg(code, **kw), file=sys.stderr)
+    """Prints a warning from the catalog on stderr, unless it is raised
+    inside muted_warnings."""
+    if not _MUTED:
+        print(msg(code, **kw), file=sys.stderr)
+
+
+_MUTED = []
+
+
+@contextlib.contextmanager
+def muted_warnings():
+    """The warnings raised inside are not printed. Only for a pass whose
+    warnings a later pass of the same command prints again, so that none
+    is lost: 'debug' lists the suites with one call to generate and builds
+    the one it debugs with another (see cmd_debug)."""
+    _MUTED.append(True)
+    try:
+        yield
+    finally:
+        _MUTED.pop()
 
 
 def emit_json(data):
