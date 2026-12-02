@@ -6,7 +6,8 @@ import support
 from support import TempDirTestCase, fixed, line_of
 
 from cobalto.cobolgen import CobolWriter
-from cobalto.dsl import COUNTER_DIGITS, MAX_VERIFY_COUNT, DslError, gen_expect, parse_dsl, parse_verify
+from cobalto.dsl import (COUNTER_DIGITS, MAX_VERIFY_COUNT, RC_SAVE, DslError, gen_expect, gen_suite,
+                         mentions_return_code, parse_dsl, parse_verify, suite_uses_return_code)
 from cobalto.messages import CobaltoError
 
 EXTERNAL = """
@@ -653,6 +654,116 @@ class GenExpectTest(unittest.TestCase):
                 except DslError:
                     continue
                 self.assertNotEqual(negated, self.check(positive))
+
+
+    def test_without_return_code_the_call_is_alone(self):
+        self.assertEqual(self.check("WS-A TO BE NUMERIC 5")[-1], 'CALL "CBLTEQN" USING CBLT-CTX')
+
+    def test_a_writer_that_keeps_return_code_saves_it_around_the_call(self):
+        for text in ("WS-A TO BE NUMERIC 5", "WS-A TO BE 'X'", "WS-A NOT TO BE 'X'", "WS-A TO CONTAIN 'X'",
+                     "WS-A TO BE GREATER THAN 5", "WS-A TO BE BETWEEN 1 AND 5", "WS-FLAG TO BE TRUE",
+                     "WS-A TO BE SPACES", "WS-A TO BE ZEROS"):
+            with self.subTest(expect=text):
+                self.writer = CobolWriter()
+                self.writer.keep_rc = True
+                gen_expect(self.writer, self.ORIGIN, text)
+                lines = [ln.strip() for ln in self.writer.lines]
+                call = [i for i, ln in enumerate(lines) if ln.startswith("CALL ")]
+                self.assertEqual(len(call), 1)
+                self.assertEqual(lines[call[0] - 1], f"MOVE RETURN-CODE TO {RC_SAVE}")
+                self.assertEqual(lines[call[0] + 1], f"MOVE {RC_SAVE} TO RETURN-CODE")
+                self.assertEqual(set(self.writer.origin), {self.ORIGIN})
+
+
+RC_SUITE = """
+    TESTSUITE TSTRC 'Return code of a made-up program'
+
+    WORKING-STORAGE SECTION.
+    01  WS-STATUS                 PIC X(8).
+
+    TESTCASE 'a rejected amount ends with 12'
+        CALL "ACCTRC" USING WS-STATUS
+        EXPECT WS-STATUS TO BE 'REJECTED'
+        EXPECT RETURN-CODE TO BE NUMERIC 12
+
+    TESTCASE 'the next case starts with 0'
+        EXPECT RETURN-CODE TO BE NUMERIC 0
+"""
+
+
+class ReturnCodeTest(DslTestCase):
+    """RETURN-CODE: the asserts must not change it, and since it is an
+    extension to COBOL 85, nothing about it is generated unless the suite or
+    the program under test uses it."""
+
+    def test_return_code_is_found_as_a_word_in_any_case(self):
+        for line in ("EXPECT RETURN-CODE TO BE NUMERIC 12", "move 4 to return-code",
+                     "IF RETURN-CODE NOT = 0", "MOVE RETURN-CODE TO WS-RC."):
+            with self.subTest(line=line):
+                self.assertTrue(mentions_return_code(line))
+
+    def test_names_that_contain_it_and_literals_do_not_count(self):
+        for line in ("MOVE '20' TO WS-RETURN-CODE", "MOVE LN-RETURN-CODE TO WS-A",
+                     "MOVE RETURN-CODE-SAVED TO WS-A", "DISPLAY 'RETURN-CODE'", 'DISPLAY "RETURN-CODE"'):
+            with self.subTest(line=line):
+                self.assertFalse(mentions_return_code(line))
+
+    def test_suite_that_checks_it_in_a_case(self):
+        self.assertTrue(suite_uses_return_code(self.suite(RC_SUITE)))
+
+    def test_suite_that_sets_it_in_before_each(self):
+        self.assertTrue(suite_uses_return_code(self.suite("""
+            TESTSUITE TSTRC 'rc'
+            BEFORE-EACH
+                MOVE 4 TO RETURN-CODE
+            END-BEFORE
+            TESTCASE 'one'
+                EXPECT WS-A TO BE NUMERIC 1
+        """)))
+
+    def test_suite_that_sets_it_in_a_mock(self):
+        self.assertTrue(suite_uses_return_code(self.suite("""
+            TESTSUITE TSTRC 'rc'
+            PROGRAM POSTING
+            TESTCASE 'the posting fails'
+                MOCK CALL 'ACCTPOST'
+                    MOVE 8 TO RETURN-CODE
+                END-MOCK
+                RUN
+        """)))
+
+    def test_suite_that_never_names_it(self):
+        self.assertFalse(suite_uses_return_code(self.suite(EXTERNAL)))
+
+    def test_external_suite_that_does_not_use_it_generates_nothing_about_it(self):
+        self.assertFalse(any("RETURN-CODE" in ln or RC_SAVE in ln for ln in gen_suite(self.suite(EXTERNAL)).lines))
+
+    def test_a_program_under_test_that_uses_it_turns_it_on_for_a_suite_that_does_not(self):
+        lines = [ln.strip() for ln in gen_suite(self.suite(EXTERNAL), keep_rc=True).lines]
+        self.assertIn(f"01  {RC_SAVE}              PIC S9(9).", lines)
+        self.assertEqual(lines[lines.index("EXIT PROGRAM.") - 1], "MOVE ZERO TO RETURN-CODE")
+
+    def test_external_suite_that_uses_it_keeps_it_across_every_assert(self):
+        lines = [ln.strip() for ln in gen_suite(self.suite(RC_SUITE)).lines]
+        self.assertIn(f"01  {RC_SAVE}              PIC S9(9).", lines)
+        calls = [i for i, ln in enumerate(lines) if ln.startswith('CALL "CBLT') and "CBLTCAS" not in ln]
+        self.assertEqual(len(calls), 3)
+        for i in calls:
+            self.assertEqual(lines[i - 1], f"MOVE RETURN-CODE TO {RC_SAVE}")
+            self.assertEqual(lines[i + 1], f"MOVE {RC_SAVE} TO RETURN-CODE")
+
+    def test_each_case_starts_with_zero_after_its_header_call(self):
+        lines = [ln.strip() for ln in gen_suite(self.suite(RC_SUITE)).lines]
+        befores = [i for i, ln in enumerate(lines) if ln == "PERFORM CBLT-BEFORE"]
+        self.assertEqual(len(befores), 2)
+        for i in befores:
+            self.assertEqual(lines[i - 1], "MOVE ZERO TO RETURN-CODE")
+
+    def test_the_suite_returns_zero_to_the_driver(self):
+        lines = [ln.strip() for ln in gen_suite(self.suite(RC_SUITE)).lines]
+        leave = lines.index("EXIT PROGRAM.")
+        self.assertEqual(lines[leave - 1], "MOVE ZERO TO RETURN-CODE")
+        self.assertTrue(lines[leave - 2].startswith("PERFORM CBLT-CASE-"))
 
 
 if __name__ == "__main__":

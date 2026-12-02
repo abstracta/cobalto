@@ -590,6 +590,314 @@ def verify_count(p):
     p.write("tests/TICKER.cblt", SUITE_TICKER)
 
 
+ACCTRC = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ACCTRC.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-AMOUNT                 PIC S9(7)V99.
+       01  LK-STATUS                 PIC X(8).
+       PROCEDURE DIVISION USING LK-AMOUNT LK-STATUS.
+       0000-MAIN.
+           IF LK-AMOUNT < 0
+               MOVE "REJECTED" TO LK-STATUS
+               MOVE 12 TO RETURN-CODE
+           ELSE
+               MOVE "POSTED" TO LK-STATUS
+               MOVE 0 TO RETURN-CODE
+           END-IF
+           GOBACK.
+"""
+SUITE_ACCTRC = """\
+       TESTSUITE TSTACCRC 'Return code of a posting'
+
+       WORKING-STORAGE SECTION.
+       01  WS-AMOUNT                 PIC S9(7)V99.
+       01  WS-STATUS                 PIC X(8).
+
+       TESTCASE 'a negative amount is rejected with 12'
+           MOVE -5 TO WS-AMOUNT
+           CALL "ACCTRC" USING WS-AMOUNT WS-STATUS
+           EXPECT WS-STATUS TO BE 'REJECTED'
+           EXPECT RETURN-CODE TO BE NUMERIC 12
+           EXPECT RETURN-CODE TO BE GREATER THAN 8
+
+       TESTCASE 'each case starts with 0'
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'the last case leaves 12 behind'
+           MOVE -5 TO WS-AMOUNT
+           CALL "ACCTRC" USING WS-AMOUNT WS-STATUS
+"""
+POSTBTCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. POSTBTCH.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-ACCOUNT                PIC X(8) VALUE "AC000001".
+       01  WS-AMOUNT                 PIC S9(7)V99 VALUE 100.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           CALL "ACCTPOST" USING WS-ACCOUNT WS-AMOUNT
+           IF RETURN-CODE NOT = 0
+               MOVE 16 TO RETURN-CODE
+               STOP RUN
+           END-IF
+           MOVE 0 TO RETURN-CODE
+           STOP RUN.
+"""
+SUITE_POSTBTCH = """\
+       TESTSUITE TSTPOSRC 'Return code of a batch step'
+       PROGRAM POSTBTCH
+
+       TESTCASE 'the posting fails: the step ends with 16'
+           MOCK CALL 'ACCTPOST'
+               MOVE 8 TO RETURN-CODE
+               EXPECT WS-ACCOUNT TO BE 'AC000001'
+           END-MOCK
+           RUN
+           VERIFY CALL 'ACCTPOST' HAPPENED ONCE
+           VERIFY STOP HAPPENED ONCE
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+
+       TESTCASE 'the posting works: the step ends with 0'
+           MOCK CALL 'ACCTPOST'
+           END-MOCK
+           RUN
+           VERIFY STOP HAPPENED ONCE
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'the last case leaves 16 behind'
+           MOCK CALL 'ACCTPOST'
+               MOVE 8 TO RETURN-CODE
+           END-MOCK
+           RUN
+"""
+
+
+def check_rc_run(p):
+    """The same project without coverage: every case passes and the return
+    code of the last case does not become the exit code of the binary."""
+    r = subprocess.run([*CLI, "test", "--json"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    doc = json.loads(r.stdout)
+    assert r.returncode == 0 and doc["ok"], (r.returncode, r.stderr[-2000:])
+    assert doc["binary_exit"] == 0 and doc["totals"]["failed_asserts"] == 0, doc["totals"]
+
+
+@scenario("RC-EXT", "RETURN-CODE after a CALL survives the asserts and coverage, and does not leak out of the suite",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  a negative amount is rejected with 12", "PASS  each case starts with 0",
+                  "Cases: 3  Asserts: 4  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def rc_ext(p):
+    p.write("src/ACCTRC.cbl", ACCTRC)
+    p.write("tests/ACCTRC.cblt", SUITE_ACCTRC)
+    check_rc_run(p)
+
+
+@scenario("RC-LEAK", "a suite that never names RETURN-CODE: the return code of its last case does not become the exit code",
+          rc=0, expect=("Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)",))
+def rc_leak(p):
+    p.write("src/ACCTRC.cbl", ACCTRC)
+    p.write("tests/ACCTRC.cblt", """\
+       TESTSUITE TSTACCLK 'Posting without looking at the return code'
+
+       WORKING-STORAGE SECTION.
+       01  WS-AMOUNT                 PIC S9(7)V99.
+       01  WS-STATUS                 PIC X(8).
+
+       TESTCASE 'a negative amount is rejected'
+           MOVE -5 TO WS-AMOUNT
+           EXPECT WS-AMOUNT TO BE LESS THAN 0
+           CALL "ACCTRC" USING WS-AMOUNT WS-STATUS
+""")
+
+
+ACCTRET = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ACCTRET.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-AMOUNT                 PIC S9(7)V99.
+       PROCEDURE DIVISION USING LK-AMOUNT.
+       MAIN-PARA.
+           IF LK-AMOUNT < 0
+               GOBACK
+                   RETURNING 12
+           END-IF
+           GOBACK.
+"""
+
+
+@scenario("RC-GOBACK", "a program that ends with GOBACK RETURNING and a suite that never names RETURN-CODE: no leak",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)",))
+def rc_goback(p):
+    p.write("src/ACCTRET.cbl", ACCTRET)
+    p.write("tests/ACCTRET.cblt", """\
+       TESTSUITE TSTACCRT 'Posting without looking at the return code'
+
+       WORKING-STORAGE SECTION.
+       01  WS-AMOUNT                 PIC S9(7)V99.
+
+       TESTCASE 'a negative amount is rejected'
+           MOVE -5 TO WS-AMOUNT
+           EXPECT WS-AMOUNT TO BE LESS THAN 0
+           CALL "ACCTRET" USING WS-AMOUNT
+""")
+    check_rc_run(p)
+
+
+ABNDBTCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ABNDBTCH.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-I                      PIC 9 VALUE 0.
+       01  WS-BAD                    PIC 9 VALUE 2.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           PERFORM 1000-RECORD 3 TIMES
+           MOVE 0 TO RETURN-CODE
+           STOP RUN.
+       1000-RECORD.
+           ADD 1 TO WS-I
+           IF WS-I = WS-BAD
+               PERFORM 9999-ABEND
+           END-IF
+           CALL "LOGREC".
+       9999-ABEND.
+           IF WS-I > 0
+               MOVE 16 TO RETURN-CODE
+               STOP RUN.
+           MOVE 99 TO RETURN-CODE.
+"""
+SUITE_ABNDBTCH = """\
+       TESTSUITE TSTABNRC 'Return code of a step that stops in a paragraph'
+       PROGRAM ABNDBTCH
+
+       BEFORE-EACH
+           MOVE ZERO TO WS-I
+           MOVE 2 TO WS-BAD
+       END-BEFORE
+
+       TESTCASE 'the second record abends with 16'
+           MOCK CALL 'LOGREC'
+           END-MOCK
+           RUN
+           VERIFY CALL 'LOGREC' HAPPENED AT LEAST 1 TIMES
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+
+       TESTCASE 'with no bad record the step ends with 0'
+           MOCK CALL 'LOGREC'
+           END-MOCK
+           MOVE 9 TO WS-BAD
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+"""
+
+
+@scenario("RC-STOP", "after RUN, RETURN-CODE is the one at the first stop, even if the copy goes on running the caller",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  the second record abends with 16", "PASS  with no bad record the step ends with 0",
+                  "Cases: 2  Asserts: 3  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def rc_stop(p):
+    p.write("src/ABNDBTCH.cbl", ABNDBTCH)
+    p.write("tests/ABNDBTCH.cblt", SUITE_ABNDBTCH)
+    check_rc_run(p)
+
+
+RETBTCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. RETBTCH.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-MODE                   PIC 9 VALUE 0.
+       01  WS-RC                     PIC S9(4) VALUE 0.
+       01  WS-CODES.
+           05  WS-CODE               PIC 99 OCCURS 3.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           MOVE 4 TO WS-CODE(1)
+           MOVE 8 TO WS-CODE(2)
+           MOVE 12 TO WS-CODE(3)
+           EVALUATE WS-MODE
+               WHEN 1
+                   PERFORM 9000-FAIL
+               WHEN 2
+                   STOP RUN WITH ERROR STATUS
+               WHEN 3
+                   STOP RUN RETURNING WS-CODE OF WS-CODES (3)
+               WHEN 4
+                   GOBACK GIVING 6
+               WHEN 5
+                   MOVE 4 TO RETURN-CODE
+                   STOP RUN WITH NORMAL STATUS
+           END-EVALUATE
+           MOVE 3 TO RETURN-CODE
+           STOP RUN.
+       9000-FAIL.
+           MOVE 20 TO WS-RC
+           STOP RUN RETURNING WS-RC.
+"""
+SUITE_RETBTCH = """\
+       TESTSUITE TSTRETRC 'Return code given by the stop itself'
+       PROGRAM RETBTCH
+
+       TESTCASE 'RETURNING in a performed paragraph'
+           MOVE 1 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 20
+
+       TESTCASE 'WITH ERROR STATUS and no value'
+           MOVE 2 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 1
+
+       TESTCASE 'RETURNING a subscripted item'
+           MOVE 3 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 12
+
+       TESTCASE 'GOBACK GIVING'
+           MOVE 4 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 6
+
+       TESTCASE 'WITH NORMAL STATUS over a return code of 4'
+           MOVE 5 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'a plain STOP RUN'
+           MOVE 0 TO WS-MODE
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 3
+"""
+
+
+@scenario("RC-RET", "after RUN, RETURN-CODE is the value given by STOP RUN RETURNING, GOBACK GIVING or WITH STATUS",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  RETURNING in a performed paragraph", "PASS  WITH ERROR STATUS and no value",
+                  "PASS  RETURNING a subscripted item", "PASS  GOBACK GIVING",
+                  "PASS  WITH NORMAL STATUS over a return code of 4", "PASS  a plain STOP RUN",
+                  "Cases: 6  Asserts: 6  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def rc_ret(p):
+    p.write("src/RETBTCH.cbl", RETBTCH)
+    p.write("tests/RETBTCH.cblt", SUITE_RETBTCH)
+    check_rc_run(p)
+
+
+@scenario("RC-IN", "RETURN-CODE after RUN, and set in a MOCK CALL, survives the asserts and coverage",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  the posting fails: the step ends with 16", "PASS  the posting works: the step ends with 0",
+                  "Cases: 3  Asserts: 6  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)",
+                  "Interface cases: 3  internal: 0"))
+def rc_in(p):
+    p.write("src/POSTBTCH.cbl", POSTBTCH)
+    p.write("tests/POSTBTCH.cblt", SUITE_POSTBTCH)
+    check_rc_run(p)
+
+
 # --- E1xx: project and profiles -----------------------------------------
 @scenario("E100", "no suite matches --filter", args=("test", "--filter", "ZZZ"), rc=2,
           expect=("CBLT-E100",))
