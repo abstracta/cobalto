@@ -4,6 +4,10 @@ Changes to the Cobalto CLI: the commands, the suite language, the COBOL core, th
 
 Until 1.0, a minor version can change the CLI, the suite language and the file formats. Every such change is listed here. Each section is headed `## X.Y.Z - YYYY-MM-DD`, or `## X.Y.Z - Unreleased` while it is being prepared; the release workflow refuses to publish a version whose section has no date.
 
+## 0.8.1 - Unreleased
+
+- In in-program suites, the counters behind `VERIFY`, and `CBLT-READ-COUNT`, `CBLT-WRITE-COUNT` and `CBLT-CALL-COUNT`, are `PIC 9(9)` instead of `PIC 9(5)`, and a counter that reaches 999,999,999 stays there instead of wrapping to zero. Before, a target hit exactly 100,000 times in a test case passed `VERIFY ... NEVER HAPPENED`, and `HAPPENED n TIMES` was wrong past 99,999 hits. A `VERIFY` count above 999,999,998 is now error `CBLT-E200`: a count of 16 digits or more lost its high-order digits in the numeric assert, so `HAPPENED AT LEAST 1000000000000001 TIMES` passed after one hit ([#41](https://github.com/abstracta/cobalto/issues/41)).
+
 ## 0.8.0 - 2026-11-22
 
 First release published on PyPI: `pip install cobalto` installs the `cobalto` command and its short alias `cblt`.
