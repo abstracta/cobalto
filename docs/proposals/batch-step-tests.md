@@ -252,7 +252,7 @@ It is worth reconsidering if the size of the generated code becomes a problem.
 
 1. **One assert per `EXPECT FILE`**, whether it passes or fails.
 2. **Records are compared over the full record length, byte for byte.** A text golden file is padded with spaces to that length before the run, so its trailing spaces do not count. In a `BINARY` golden file every byte counts.
-3. **Records are compared in order.** A record missing on either side is a difference, and the assert says how many records each side had.
+3. **Records are compared in order.** A record missing on either side is a difference, and the assert says how many records each side had. The verdict is positional, which is right for a verdict, since any difference fails. The assert reports the first position where the files differ, and the diff of section 4.5 aligns the files to say what changed.
 4. **A file the program left open** is closed before the comparison.
 5. **A file the program never opened in the case** compares as a file of zero records: captures are emptied at the start of every case. `VERIFY OPEN f HAPPENED ONCE` checks that it was opened.
 6. **A missing golden file or fixture, or one that does not fit the record**, is an error before the run, never a pass (section 7).
@@ -272,13 +272,19 @@ It is worth reconsidering if the size of the generated code becomes a problem.
 
 These checks cannot be left to the runtime. With GnuCOBOL 3.2 a short fixed record reads with status `00` and the bytes of the previous record in the rest of the area. A line sequential line longer than the record arrives cut with status `06`, and its remainder arrives as the next record, with status `00` (appendix A.4). A program that checks only for `00` and `10` would run on wrong data without a sign.
 
-**After the run.** For every `EXPECT FILE` that failed, when the capture is on this machine (local profiles and `remote-sim`), the CLI reads the capture and the golden file. It lists the differing records, up to a limit, with their columns and the fields that cover them. With the example of the summary and the trailer corrected by hand to `00002`, the console would show something like this sketch:
+**After the run.** For every `EXPECT FILE` that failed, when the capture is on this machine (local profiles and `remote-sim`), the CLI reads the capture and the golden file and lists what differs, with columns and the fields that cover them.
+
+- **Aligned, not positional.** A record missing near the start of a file makes every record after it differ by position. The CLI aligns the two files with `difflib` from the standard library before it lists anything, so a missing record reads as one missing record. On synthetic files of a million unique records, with one record missing and one changed, the positional comparison finds 999,998 differing records and the aligned one finds 2, in about a second (appendix A.11).
+- **A limit on alignment.** Unique records are the best case for `difflib`, and many identical records are its worst. Above a size or a time limit, to be measured while building it, the CLI falls back to the positional diff and says so in the output.
+- **How much it shows.** The console shows the first 3 differences, and `-v` shows as many as `results.json` keeps, which is 100. When there are more, the output says how many were left out.
+
+With the example of the summary and the trailer corrected by hand to `00002`, the console would show something like this sketch:
 
 ```
     FAIL  March settlement: master file in, debits out  (1 of 3 asserts)  · interface
           #1 EQUALS: expected [CONTROL 00002       19854.42] actual [CONTROL 00003       19854.42]
           EXPECT FILE DEBIT-FILE TO MATCH 'tests/data/debits-2026-03.txt'
-          1 of 4 records differ; first at record 4, column 9
+          4 records expected, 4 actual: 1 changed, 0 missing, 0 extra
             record 4, columns 9-13: WS-T-COUNT in WS-TRAILER  expected [00002] actual [00003]
 ```
 
@@ -289,9 +295,12 @@ The fields come from the layouts of section 2.2, as the parser sees them, so a r
 **In `results.json`**, an assert that comes from an `EXPECT FILE` gains a `file_compare` object:
 
 - `file`, `golden` and `record_length`;
-- `records_expected`, `records_actual` and `differing_records`;
+- `records_expected` and `records_actual`;
+- `changed`, `missing` and `extra`, the counts of the aligned diff, or `differing_records` when the diff is positional;
 - `first`, with the record and the column of the first difference;
-- `diffs`, one entry per differing record, with its fields, their columns and their expected and actual values;
+- `diffs`, up to 100 entries, each with its kind (`changed`, `missing` or `extra`), its record number in the golden file and in the capture, and, for a changed record, its fields, their columns and their expected and actual values;
+- `truncated`: true when there were more differences than `diffs` holds;
+- `aligned`: false when the CLI fell back to the positional diff;
 - `detail`: `full`, or `first-difference` when the capture was not available.
 
 In `junit.xml` it gains the properties `cobalto.file`, `cobalto.record` and `cobalto.column`. All of these are new fields, so `SCHEMA` stays at 1, and the VS Code extension keeps reading the files as it does today.
@@ -446,7 +455,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 1. **Syntax.** Decided: `EXPECT FILE f TO MATCH 'g'`, not `VERIFY FILE`, plus `EXPECT FILE f TO BE EMPTY`, with `IGNORING` left for later (section 2.2).
 2. **Placement.** Decided: `EXPECT FILE` goes only in a `TESTCASE`, not in `AFTER-EACH`, in phase 1. A default that a case can replace is noted as the design to start from if it is ever needed (section 2.2).
 3. **Characters.** Decided: not limited to ASCII. Text files go through the profile's `data_encoding`, which is `ascii` when the profile does not say (section 6.6).
-4. **Diff size.** How many differing records should the console show (we suggest 3), and how many should `results.json` keep (we suggest 100)?
+4. **Diff size.** Decided: the console shows 3 differences, `-v` and `results.json` up to 100, and the output says when there were more. The CLI aligns the files before it lists them, and falls back to a positional diff, saying so, above a limit (section 4.5).
 5. **Remote updates.** Should `--update-golden` work with remote profiles once captures can be brought back?
 6. **Which `WRITE` wrote a record.** Should each captured record keep the `WRITE` that wrote it, so the diff names one layout instead of every candidate?
 7. **Limits.** Is 9,999 data files per run enough, or should the names use letters too?
@@ -590,3 +599,15 @@ The synthetic program `ENCNAME`, saved as UTF-8, does `MOVE "MUÑOZ" TO WS-NAME`
 
 - `EXPECT WS-NAME TO BE 'MUÑOZ'` passes: the suite and the program carry the same bytes.
 - `EXPECT WS-NAME TO BE 'MUNOZ'` fails, and the console shows `actual [MUÃOZ]`. The results file holds the bytes `4D 55 C3 91 4F 5A`, the UTF-8 of `MUÑOZ`, and the CLI decodes them as Latin-1: `C3` becomes `Ã` and `91` a control character.
+
+### A.11 A positional diff and an aligned one
+
+A Python 3.12.8 script on the same machine builds synthetic files of 60-byte records, every record different from the others. The capture is the golden file with its third record removed and one record in the middle changed. `difflib.SequenceMatcher` from the standard library, with `autojunk=False`, aligns them. The positional count compares record *n* with record *n*.
+
+| Records | Differing by position | Differences once aligned | Time to align |
+|---|---|---|---|
+| 10,000 | 9,998 | 2 (one missing, one changed) | under 0.01 s |
+| 100,000 | 99,998 | 2 | 0.07 s |
+| 1,000,000 | 999,998 | 2 | 0.98 s |
+
+Files with many identical records, the worst case for `difflib`, were not tried.
