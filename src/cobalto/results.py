@@ -1,27 +1,86 @@
-"""Results protocol: reading the records the driver writes, and the run model."""
+"""Results protocol: reading the records the driver writes, and the run model.
+
+The fields of a record are at fixed byte positions, so a record is read one
+character per byte (as Latin-1) and split by position first; then each field
+is decoded on its own (decode_field). The verdict never depends on how a
+field is decoded: the COBOL code compared the bytes.
+"""
+import codecs
 import os
+import string
 
 from .messages import MESSAGES, SCHEMA, VERSION
 from .model import SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
 
+# The padding a reader trims: ASCII white space only. Python's own strip()
+# would also remove "\x85" and "\xa0", which in a record read one character
+# per byte are bytes of UTF-8 characters such as "Å" (C3 85) and "à" (C3 A0).
+PAD = string.whitespace
+
+
 def read_records(path, fmt):
-    """The records as they arrived, with their space padding."""
+    """The records as they arrived, with their space padding, one character
+    per byte."""
     if not os.path.exists(path):
         return None
     with open(path, "rb") as fh:
-        data = fh.read().decode("latin-1")
-    if fmt == "fixed200" and "\n" not in data:
+        data = fh.read()
+    if fmt == "fixed200" and b"\n" not in data:
         # fixed 200-byte records with no separator (SEQUENTIAL on VMS or
         # GnuCOBOL); if the transfer added line breaks, the branch below
         recs = [data[i:i + 200] for i in range(0, len(data), 200)]
     else:
+        # split as bytes: as text, a line would also end at "\x85"
         recs = data.splitlines()
-    return [r for r in recs if r.strip()]
+    return [r.decode("latin-1") for r in recs if r.strip()]
+
+
+def trim(records):
+    """The records without the padding at their end."""
+    return [r.rstrip(PAD) for r in records]
 
 
 def read_results(path, fmt):
     recs = read_records(path, fmt)
-    return None if recs is None else [r.rstrip() for r in recs]
+    return None if recs is None else trim(recs)
+
+
+def decode_bytes(data):
+    """Text of bytes that a COBOL program wrote: UTF-8 when they are valid
+    UTF-8, Latin-1 otherwise. A guess, for the reports only; the profile
+    does not say which code page the data is in."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
+
+
+def decode_lines(data):
+    """Text of output a program wrote, guessed line by line (decode_bytes)."""
+    return "\n".join(decode_bytes(line) for line in data.split(b"\n"))
+
+
+def decode_field(raw):
+    """Text of a field of a record, from raw as read_records leaves it (one
+    character per byte): UTF-8 when its bytes are valid UTF-8, Latin-1
+    otherwise (decode_bytes). A field is cut at its size in bytes, which
+    can fall inside a UTF-8 character: the start of a character left
+    unfinished at the end of the field is dropped. A field with padding
+    ends in spaces, so a byte that starts a character right before them
+    makes the field Latin-1 instead."""
+    try:
+        data = raw.encode("latin-1")
+    except UnicodeEncodeError:
+        return raw                          # already text
+    try:
+        return codecs.getincrementaldecoder("utf-8")().decode(data)
+    except UnicodeDecodeError:
+        return raw
+
+
+def field_text(raw):
+    """decode_field, without the padding."""
+    return decode_field(raw).strip(PAD)
 
 
 def split_assert(r):
@@ -42,7 +101,7 @@ def truncated_asserts(raw):
     shorter one lost data (a copy from a terminal that cuts lines at the
     screen width). The longest one marks the column of the cut."""
     return [len(r) for r in raw
-            if 19 < len(r.rstrip()) < 141 and r[0] == "A" and r[1] == r[3] == r[9] == r[18] == "|"]
+            if 19 < len(r.rstrip(PAD)) < 141 and r[0] == "A" and r[1] == r[3] == r[9] == r[18] == "|"]
 
 
 def parse_results(records):
@@ -50,22 +109,22 @@ def parse_results(records):
     for r in records:
         f = r.split("|")
         if f[0] == "T":
-            cur = {"name": f[1].strip(), "cases": [], "ended": False}
+            cur = {"name": field_text(f[1]), "cases": [], "ended": False}
             case = None
             suites.append(cur)
         elif f[0] == "A" and cur:
             f = split_assert(r)
-            status, kind = f[1], f[3].strip()
+            status, kind = f[1], field_text(f[3])
             if kind == "CASE":
-                case = {"name": f[4].strip(), "ignored": status == "I", "asserts": []}
+                case = {"name": field_text(f[4]), "ignored": status == "I", "asserts": []}
                 cur["cases"].append(case)
             else:
                 if case is None:
                     case = {"name": cur["name"], "ignored": False, "asserts": []}
                     cur["cases"].append(case)
                 case["asserts"].append({"status": status, "nr": int(f[2]), "kind": kind,
-                                        "exp": f[4].strip(), "act": f[5].strip(),
-                                        "msg": f[6].strip()})
+                                        "exp": field_text(f[4]), "act": field_text(f[5]),
+                                        "msg": field_text(f[6])})
         elif f[0] == "E" and cur:
             cur["ended"] = True
             try:

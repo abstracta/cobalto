@@ -428,6 +428,80 @@ def edge(p):
     p.write("tests/EDGE.cblt", EDGE_SUITE)
 
 
+# A name saved as UTF-8: "Ñ" is two bytes. WS-LONG ends in "ÑZ" from byte 60,
+# so the 60 bytes of the actual value that the results keep end inside "Ñ".
+ENCNAME = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ENCNAME.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-NAME                   PIC X(10).
+       01  WS-LONG                   PIC X(70).
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           MOVE "MUÑOZ" TO WS-NAME
+           MOVE ALL "A" TO WS-LONG
+           MOVE "ÑZ" TO WS-LONG(60:3)
+           DISPLAY "señal: " WS-NAME
+           STOP RUN.
+       END PROGRAM ENCNAME.
+"""
+
+# The name of the third case takes 70 bytes: it is cut at 60, between two
+# characters, and moved in pieces that end before a character that would not fit.
+ENC_LONG_CASE = "año, señal, ñandú, über, çà, Ωμέγα: cut in bytes, 60 max"
+ENC_SUITE = f"""\
+       TESTSUITE TSTENC 'non-ASCII name'
+       PROGRAM ENCNAME
+
+       TESTCASE 'same bytes'
+           RUN
+           EXPECT WS-NAME TO BE 'MUÑOZ'
+
+       TESTCASE 'different name, to see both values'
+           RUN
+           EXPECT WS-NAME TO BE 'MUÑOS'
+
+       TESTCASE '{ENC_LONG_CASE}'
+           RUN
+           EXPECT WS-LONG TO BE SPACES
+"""
+
+
+@scenario("ENCODING", "text outside ASCII in values and descriptions, saved as UTF-8: the console, "
+                      "results.json and junit.xml show it as written, and cuts fall between characters",
+          args=("test", "-v"), rc=1,
+          expect=("PASS  same bytes", "FAIL  different name, to see both values",
+                  "#2 EQUALS: expected [MUÑOS] actual [MUÑOZ]", "EXPECT WS-NAME TO BE 'MUÑOS'",
+                  "FAIL  año, señal, ñandú, über, çà, Ωμέγα: cut in bytes  (1 of 1 asserts)",
+                  "actual [" + "A" * 59 + "]", "> señal: MUÑOZ",
+                  "Cases: 3  Asserts: 3  Failures: 2  Skipped: 0  Errors: 0"),
+          absent=("Ã", "CBLT-E", "CBLT-W"))
+def encoding(p):
+    """The comparison works on bytes, so the verdict was always right; the
+    reports decode each field of the results file as UTF-8 when it is valid
+    UTF-8, and drop a character that the 60 bytes of a field cut in two."""
+    p.write("src/ENCNAME.cbl", ENCNAME)
+    p.write("tests/ENC.cblt", ENC_SUITE)
+    r = subprocess.run([*CLI, "test"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1, r.stdout + r.stderr
+    with open(os.path.join(p.root, "build", "results.json"), encoding="utf-8") as fh:
+        cases = json.load(fh)["suites"][0]["cases"]
+    long_name = "año, señal, ñandú, über, çà, Ωμέγα: cut in bytes"
+    assert [c["name"] for c in cases] == ["same bytes", "different name, to see both values", long_name], cases
+    assert [c["kind"] for c in cases] == ["internal"] * 3, cases
+    assert all([x.rstrip() for x in c["output"]] == ["señal: MUÑOZ"] for c in cases), [c["output"] for c in cases]
+    found = [(a["expected"], a["actual"], a["message"]) for c in cases for a in c["asserts"]]
+    assert found == [("MUÑOZ", "MUÑOZ", "EXPECT WS-NAME TO BE 'MUÑOZ'"),
+                     ("MUÑOS", "MUÑOZ", "EXPECT WS-NAME TO BE 'MUÑOS'"),
+                     ("", "A" * 59, "EXPECT WS-LONG TO BE SPACES")], found
+    junit = ET.parse(os.path.join(p.root, "build", "junit.xml")).getroot()
+    names = [tc.get("name") for tc in junit.iter("testcase")]
+    assert names == [c["name"] for c in cases], names
+    failure = junit.find(".//testcase[@name='different name, to see both values']/failure")
+    assert failure.get("message").endswith("(EXPECT WS-NAME TO BE 'MUÑOS')"), failure.get("message")
+
+
 # --- structured output: --json, results.json, --version ---------------------
 @scenario("JSON", "test --json: the run model on standard output, equal to build/results.json",
           args=("test", "--json"), rc=1,

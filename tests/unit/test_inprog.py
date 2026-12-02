@@ -1,6 +1,8 @@
 """Unit tests for cobalto.inprog: what the in-program copy does with
 RETURN-CODE, the VERIFY counters it keeps, and embedded SQL with an SQL
-precompiler ("exec_sql": "precompiler") and without one ("mock").
+precompiler ("exec_sql": "precompiler") and without one ("mock"), and
+how it fits text outside ASCII in 72 columns, which a compiler counts in
+bytes.
 
 The copies are generated from small synthetic programs and suites. No
 compiler is needed: the tests read the generated lines.
@@ -14,6 +16,7 @@ import support
 from support import TempDirTestCase, fixed, program_text
 
 from cobalto import coverage, inprog
+from cobalto.cobolgen import width
 from cobalto.cobparse import Program
 from cobalto.dsl import COUNTER_DIGITS, MAX_VERIFY_COUNT, RC_SAVE, parse_dsl
 from cobalto.inprog import InProgramError
@@ -640,6 +643,94 @@ class SortFilesTest(TempDirTestCase):
 
     def test_a_sort_of_a_table_does_not_warn(self):
         self.assertEqual(self.warnings("    MOCK FILE TAB-FILE\n    END-MOCK", SORT_TABLE), [])
+
+
+class LiteralPieceTest(unittest.TestCase):
+    """literal_piece(): the start of a literal that a line continues on the
+    next one. It has to reach the end of the room exactly: the compiler
+    takes the line up to column 72 as part of the literal."""
+
+    def test_an_ascii_piece_fills_the_room(self):
+        self.assertEqual(inprog.literal_piece('"ABCDEFGH"', 5, '"'), ("", '"ABCD'))
+
+    def test_a_character_that_does_not_fit_moves_the_piece_to_the_right(self):
+        # the room ends inside "Ñ" (bytes 3 and 4): one space before the piece
+        self.assertEqual(inprog.literal_piece('"AÑB"', 3, '"'), (" ", '"A'))
+
+    def test_a_character_of_four_bytes_moves_it_up_to_three_columns(self):
+        self.assertEqual(inprog.literal_piece('"😀😀"', 4, '"'), ("   ", '"'))
+
+    def test_the_piece_never_ends_on_the_first_quote_of_a_doubled_quote(self):
+        self.assertEqual(inprog.literal_piece('"AB""C"', 4, '"'), (" ", '"AB'))
+
+
+class LiteralSplitTest(TempDirTestCase):
+    """A literal too long for its line, split across continuation lines."""
+
+    def split(self, literal):
+        path, _ = self.write_cobol(program_text("""
+            MAIN-PARA.
+                GOBACK.
+        """))
+        gen = inprog.Generator(None, Program(path, []))
+        gen.emit_pieces(" " * 11, ["DISPLAY", literal], None)
+        return gen.w.lines[1:]
+
+    def test_every_line_that_continues_the_literal_reaches_column_72_in_bytes(self):
+        for literal in ('"' + "ÑA" * 30 + '"', '"' + "€x" * 25 + '"', '"' + "😀" * 20 + '"'):
+            with self.subTest(literal=literal):
+                lines = self.split(literal)
+                self.assertGreater(len(lines), 1)
+                self.assertEqual([width(line) for line in lines[:-1]], [72] * (len(lines) - 1))
+                self.assertLessEqual(width(lines[-1]), 72)
+
+    def test_the_pieces_add_up_to_the_literal(self):
+        literal = '"' + "ÑA" * 30 + '"'
+        lines = self.split(literal)
+        rebuilt = lines[0].lstrip() + "".join(line[len("      -    "):].lstrip()[1:] for line in lines[1:])
+        self.assertEqual(rebuilt, literal)
+
+
+class TextOutsideAsciiTest(TempDirTestCase):
+    """A program line with text in columns 73-80 is copied up to the 72nd
+    byte, which is what the compiler reads of it."""
+
+    PROGRAM = "\n".join([
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. ENCPROG.",
+        "       DATA DIVISION.",
+        "       WORKING-STORAGE SECTION.",
+        "       01  WS-NAME                   PIC X(10).",
+        "       PROCEDURE DIVISION.",
+        "       MAIN-PARA.",
+        # 69 characters and 77 bytes, then the identification area
+        ("      * Señal, ñandú, Ωμέγα: a comment cut at the 72nd byte, not char".ljust(72) + "ENC00080"),
+        ('           MOVE "MUÑOZ" TO WS-NAME.'.ljust(72) + "ENC00090"),
+        "           GOBACK.",
+        ""])
+
+    def setUp(self):
+        super().setUp()
+        prog = self.write("ENCPROG.cbl", self.PROGRAM)
+        suite = parse_dsl(self.write("ENC.cblt", fixed("""
+            TESTSUITE TSTENC 'Text outside ASCII'
+            PROGRAM ENCPROG
+
+            TESTCASE 'the name'
+                PERFORM MAIN-PARA
+                EXPECT WS-NAME TO BE 'MUÑOZ'
+        """)))
+        w, _ = inprog.generate(suite, prog, [])
+        self.lines = w.lines
+
+    def test_no_line_of_the_copy_goes_past_72_bytes(self):
+        self.assertEqual([line for line in self.lines if width(line) > 72], [])
+
+    def test_a_line_is_cut_at_its_72nd_byte_and_loses_the_identification_area(self):
+        comment = [line for line in self.lines if "Señal" in line]
+        self.assertEqual(comment, ["      * Señal, ñandú, Ωμέγα: a comment cut at the 72nd byte, not"])
+        self.assertIn('           MOVE "MUÑOZ" TO WS-NAME.', self.lines)
+        self.assertNotIn("ENC000", "\n".join(self.lines))
 
 
 if __name__ == "__main__":

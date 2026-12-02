@@ -21,6 +21,7 @@ When in doubt (an abbreviation with NOT, an operand that is not
 recognized, a condition too long for column 72) the statement keeps the
 regular branch coverage and is not measured per operand.
 """
+from .cobolgen import width
 
 REL = {"=", "<", ">", ">=", "<=", "<>", "EQUAL", "EQUALS", "GREATER", "LESS", "EXCEEDS", "UNEQUAL"}
 REL_TAIL = REL | {"THAN", "TO", "OR", "NOT", "IS"}
@@ -269,12 +270,12 @@ def _wrap(prefix, op, budget):
     lines, cur = [], prefix
     for text, glued in op.pieces:
         sep = "" if glued and cur != prefix else " " if cur != prefix else ""
-        if len(cur) + len(sep) + len(text) <= budget or cur == prefix:
+        if width(cur + sep + text) <= budget or cur == prefix:
             cur += sep + text
         else:
             lines.append(cur)
             cur = "    " + text
-        if len(cur) > budget:
+        if width(cur) > budget:
             raise CondError("condition too long for column 72")
     lines.append(cur)
     return lines

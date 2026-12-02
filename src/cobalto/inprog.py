@@ -40,7 +40,7 @@ import os
 import re
 
 from . import coverage as covmod
-from .cobolgen import AREA_B, CobolWriter
+from .cobolgen import AREA_B, CobolWriter, cut, width
 from .cobparse import Program, ParseError, VERBS, sql_is_declaration, sql_verb
 from .dsl import COUNTER_DIGITS, RC_SAVE, DslError, gen_expect, lib_call, suite_uses_return_code
 from .messages import CobaltoError, warn
@@ -55,6 +55,23 @@ CLOCK_KINDS = ("DATE", "DATE YYYYMMDD", "DAY", "DAY YYYYDDD", "DAY-OF-WEEK", "TI
 WHENEVER_TESTS = (("SQLERROR", "SQLCODE < 0"),
                   ("NOT FOUND", "SQLCODE = 100"),
                   ("SQLWARNING", 'SQLWARN0 = "W" OR (SQLCODE > 0 AND SQLCODE NOT = 100)'))
+
+
+def literal_piece(text, room, q):
+    """The start of a literal that does not fit in a line, for a line that
+    continues it on the next one: (spaces, piece), to write the spaces and
+    then the piece in the room left on the line. The compiler takes a line
+    that continues a literal up to column 72 as part of it (GnuCOBOL 3.2
+    pads a shorter one with spaces, which the literal would gain), so the
+    piece ends right at the end of the room. It ends neither inside a
+    character, which takes more than one byte outside ASCII, nor right
+    after the first quote of a doubled quote: the spaces before it move it
+    to the right instead."""
+    for shift in range(min(8, room)):
+        piece = cut(text, room - shift)
+        if width(piece) == room - shift and piece and not (piece.endswith(q) and text[len(piece):len(piece) + 1] == q):
+            return " " * shift, piece
+    raise ValueError(f"cannot split the literal in {room} columns: {text[:40]}...")
 
 
 class Target:
@@ -409,8 +426,9 @@ class Generator:
     def emit_line(self, no):
         ln = self.p.line_by_no[no]
         text = ln.text
-        if self.p.fmt == "fixed" and len(text) > 72:
-            text = text[:72].rstrip()
+        if self.p.fmt == "fixed" and width(text) > 72:
+            # what the compiler reads of the line: its first 72 bytes
+            text = cut(text, 72).rstrip()
         self.w.raw(text, ln.origin)
 
     def emit_noncode(self, upto):
@@ -449,31 +467,28 @@ class Generator:
         line = indent
         for pc in self.glue(pieces):
             sep = "" if line in (indent, cont) else " "
-            if len(line) + len(sep) + len(pc) <= limit:
+            if width(line + sep + pc) <= limit:
                 line += sep + pc
                 continue
             if line not in (indent, cont):
                 self.w.raw(line, origin)
             line = cont
-            if len(line) + len(pc) <= limit:
+            if width(line + pc) <= limit:
                 line += pc
                 continue
             if pc[0] in "\"'" or (len(pc) > 1 and pc[1] in "\"'"):
                 q = pc[0] if pc[0] in "\"'" else pc[1]
-                room = limit - len(line)
-                chunk = pc[:room]
-                if chunk.endswith(q) and len(pc) > room and pc[room] == q:
-                    chunk = chunk[:-1]
-                self.w.raw(line + chunk, origin)
+                pad, chunk = literal_piece(pc, limit - width(line), q)
+                self.w.raw(line + pad + chunk, origin)
                 rest = pc[len(chunk):]
                 while rest:
-                    pre = "      -    " + q
-                    room = limit - len(pre)
-                    chunk = rest[:room]
-                    if chunk.endswith(q) and len(rest) > room and rest[room] == q:
-                        chunk = chunk[:-1]
+                    pre = "      -    "
+                    if width(pre + q + rest) <= limit:
+                        pad, chunk = "", rest
+                    else:
+                        pad, chunk = literal_piece(rest, limit - width(pre) - 1, q)
                     rest = rest[len(chunk):]
-                    self.w.raw(pre + chunk, origin)
+                    self.w.raw(pre + pad + q + chunk, origin)
                 line = cont
                 continue
             raise DslError(origin[1] if origin else "?", f"does not fit in {limit} columns: {pc[:40]}...")
@@ -498,7 +513,7 @@ class Generator:
                 return
             base = indent if len(indent) < 11 else indent[:11]
             for ind in (indent, self.indent_of(T[k]), base):
-                if len(ind) + len(out) <= self.w.limit:
+                if width(ind + out) <= self.w.limit:
                     self.w.raw(ind + out, origin)
                     return
         pieces = [T[x].text for x in range(k, m) if not (drop_periods and T[x].up == ".")]
@@ -840,9 +855,9 @@ class Generator:
         that a loop waiting for an SQLCODE does not run forever."""
         w = self.w
         o = self.origin(st.line)
-        w.move_literal(f"{SQL_NO_MOCK_MESSAGE}{os.path.basename(o[0])}:{o[1]}"[:60], "CBLT-MSG", o, indent)
+        w.move_literal(cut(f"{SQL_NO_MOCK_MESSAGE}{os.path.basename(o[0])}:{o[1]}", 60), "CBLT-MSG", o, indent)
         w.move_literal(SQL_NO_MOCK_EXPECTED, "CBLT-EXP", o, indent)
-        w.move_literal(re.sub(r":\s+", ":", " ".join(text.split()))[:60], "CBLT-ACT", o, indent)
+        w.move_literal(cut(re.sub(r":\s+", ":", " ".join(text.split())), 60), "CBLT-ACT", o, indent)
         w.b("GO TO CBLT-SQL-NO-MOCK", o, indent)
         self.sql_no_mock = True
 
@@ -886,7 +901,7 @@ class Generator:
         w = self.w
         t = v.target
         c = t.counters[v.op]
-        w.move_literal(("VERIFY " + text.strip())[:60], "CBLT-MSG", origin)
+        w.move_literal(cut("VERIFY " + text.strip(), 60), "CBLT-MSG", origin)
         n = v.count
         if v.mode == "exact":
             w.b(f"MOVE {n} TO CBLT-EXP-NUM", origin)
@@ -1094,7 +1109,7 @@ class Generator:
             if no == pid_line:
                 tok = T[p.program_ids[0][1]]
                 text = ln.text[:tok.col - 1] + s.id + ln.text[tok.col - 1 + len(tok.text):]
-                w.raw(text[:72] if p.fmt == "fixed" else text, ln.origin)
+                w.raw(cut(text, 72) if p.fmt == "fixed" else text, ln.origin)
                 w.comment(f"GENERATED BY CBLT from {os.path.basename(s.file)} for")
                 w.comment(f"{os.path.basename(p.path)} (in-program mode). DO NOT EDIT.")
             else:

@@ -5,7 +5,7 @@ import unittest
 import support
 from support import TempDirTestCase, fixed, line_of
 
-from cobalto.cobolgen import CobolWriter
+from cobalto.cobolgen import CobolWriter, width
 from cobalto.dsl import (COUNTER_DIGITS, MAX_VERIFY_COUNT, RC_SAVE, DslError, gen_expect, gen_suite,
                          mentions_return_code, parse_dsl, parse_verify, suite_uses_return_code)
 from cobalto.messages import CobaltoError
@@ -125,6 +125,23 @@ class ExternalSuiteTest(DslTestCase):
                          [("large amount gets the top rate", self.line("TESTCASE 'large")),
                           ("pending: negative amounts", self.line("TESTCASE 'pending")),
                           ("small amount is unchanged", self.line('TESTCASE "small'))])
+
+    def case_named(self, name):
+        """The name of the only test case of a suite, as parsed. The TESTCASE
+        line is not COBOL: it may go past column 72."""
+        text = ("       TESTSUITE TSTENC 'Names outside ASCII'\n"
+                f"       TESTCASE '{name}'\n"
+                "           EXPECT WS-X TO BE 'A'\n")
+        return parse_dsl(self.write("ENC.cblt", text)).cases[0].name
+
+    def test_name_of_a_case_is_cut_at_sixty_bytes_between_two_characters(self):
+        # "Ñ" takes the bytes 60 and 61: it is left out whole
+        self.assertEqual(self.case_named("A" * 59 + "ÑB"), "A" * 59)
+
+    def test_name_of_a_case_of_sixty_bytes_is_kept_whole(self):
+        name = "señal ñandú " + "A" * 45
+        self.assertEqual(width(name), 60)
+        self.assertEqual(self.case_named(name), name)
 
     def test_ignore_marks_only_the_next_test_case(self):
         self.assertEqual([c.ignored for c in self.parsed.cases], [False, True, False])
@@ -630,6 +647,16 @@ class GenExpectTest(unittest.TestCase):
         text = "WS-A-RATHER-LONG-RESULT-FIELD TO BE GREATER THAN WS-BASE-AMOUNT * 2"
         self.assertEqual(self.message(text), "EXPECT WS-A-RATHER-LONG-RESULT-FIELD TO BE GREATER THAN WS-B")
 
+    def test_message_outside_ascii_is_cut_at_sixty_bytes_between_two_characters(self):
+        # "Ñ" takes the bytes 60 and 61 of the message: it is left out whole
+        text = "WS-NAME TO BE '" + "A" * 37 + "ÑZ'"
+        self.assertEqual(self.message(text), "EXPECT WS-NAME TO BE '" + "A" * 37)
+
+    def test_message_outside_ascii_is_moved_with_lengths_in_bytes(self):
+        self.expect("WS-NAME TO BE 'MUÑOZ'")
+        self.assertIn('MOVE "EXPECT WS-NAME TO BE \'MUÑOZ\'" TO CBLT-MSG(1:29)',
+                      [ln.strip() for ln in self.writer.lines])
+
     def test_double_quotes_of_the_expect_do_not_break_the_message_literal(self):
         self.assertEqual(self.message('WS-CATEGORY TO BE "GOLD"'), "EXPECT WS-CATEGORY TO BE 'GOLD'")
 
@@ -637,6 +664,12 @@ class GenExpectTest(unittest.TestCase):
         self.expect("WS-A-RATHER-LONG-RESULT-FIELD TO BE GREATER THAN WS-BASE-AMOUNT * 2")
         self.assertEqual(set(self.writer.origin), {self.ORIGIN})
         self.assertLessEqual(max(len(ln) for ln in self.writer.lines), 72)
+
+    def test_a_line_that_only_fits_in_characters_is_rejected(self):
+        # 49 characters and 98 bytes: MOVE '...' TO CBLT-EXP takes 72
+        # characters and 121 bytes, past column 72 for the compiler
+        with self.assertRaises(ValueError):
+            self.expect("WS-NAME TO BE '" + "Ñ" * 49 + "'")
 
     def test_unrecognized_expect_reports_the_line_of_the_suite(self):
         with self.assertRaises(DslError) as caught:

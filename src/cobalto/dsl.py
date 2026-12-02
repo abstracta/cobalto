@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 from typing import NamedTuple, Optional
 
-from .cobolgen import AREA_B, CobolWriter
+from .cobolgen import AREA_B, CobolWriter, cut
 from .messages import CobaltoError
 
 KW = re.compile(r"^\s*(TESTSUITE|TESTCASE|BEFORE-EACH|END-BEFORE|AFTER-EACH|END-AFTER|"
@@ -239,7 +239,8 @@ def parse_dsl(path):
                 name = rest.strip("'\"")
                 if not name:
                     raise DslError(n, "TESTCASE needs a quoted description")
-                cur = Case(name=name[:60], line=n, ignored=state == "ignore")
+                # CBLT-CASE-NAME is PIC X(60): 60 bytes, never half a character
+                cur = Case(name=cut(name, 60), line=n, ignored=state == "ignore")
                 s.cases.append(cur)
                 state = "case"
             elif kw == "EXPECT":
@@ -315,7 +316,7 @@ def gen_expect(w, origin, text):
         # than a check that passes whatever the value is
         raise DslError(origin[1], "NOT is only supported with 'text', SPACES, TRUE or FALSE; "
                                   "for a number, write the opposite check (for example LESS THAN)")
-    w.move_literal(("EXPECT " + text.strip())[:60], "CBLT-MSG", origin)
+    w.move_literal(cut("EXPECT " + text.strip(), 60), "CBLT-MSG", origin)
     if m.group("contain"):
         w.b(f"MOVE {m.group('cval').strip()} TO CBLT-EXP", origin)
         w.b(f"MOVE {subj} TO CBLT-ACT", origin)
