@@ -7,7 +7,7 @@ from . import coverage as covmod
 from . import inprog
 from .config import copy_dirs_of
 from .driver import driver_source
-from .dsl import DslError, gen_suite, parse_dsl
+from .dsl import DslError, gen_suite, mentions_return_code, parse_dsl
 from .messages import CobaltoError, warn
 from .model import Generated, SuiteRef
 
@@ -19,6 +19,20 @@ def expand(patterns):
     for p in patterns:
         out += sorted(glob.glob(p))
     return out
+
+
+def sources_use_return_code(files):
+    """Whether a program under test names RETURN-CODE outside its comments.
+    An external suite cannot tell which of them its CALLs reach, so if one
+    does, every external suite keeps RETURN-CODE (dsl.gen_suite)."""
+    for f in files:
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if len(line) > 6 and line[6] in "*/":
+                    continue                    # fixed-format comment line
+                if mentions_return_code(line.split("*>", 1)[0]):
+                    return True
+    return False
 
 
 def discover_legacy(files, prefix):
@@ -120,13 +134,19 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
     build = cfg["build"]
     os.makedirs(build, exist_ok=True)
     gen = Generated()
+    sources_rc = None                   # computed for the first external suite
     for f in expand(cfg["tests"]):
         if not f.lower().endswith(".cblt"):
             gen.legacy_files.append(f)
             continue
         try:
             s = parse_dsl(f)
-            w = gen_inprogram(s, cfg, coverage, gen) if s.program else gen_suite(s)
+            if s.program:
+                w = gen_inprogram(s, cfg, coverage, gen)
+            else:
+                if sources_rc is None:
+                    sources_rc = sources_use_return_code(expand(cfg["sources"]))
+                w = gen_suite(s, keep_rc=sources_rc)
         except DslError as e:
             e.kw["file"] = f
             raise

@@ -4,6 +4,10 @@ Changes to the Cobalto CLI: the commands, the suite language, the COBOL core, th
 
 Until 1.0, a minor version can change the CLI, the suite language and the file formats. Every such change is listed here. Each section is headed `## X.Y.Z - YYYY-MM-DD`, or `## X.Y.Z - Unreleased` while it is being prepared; the release workflow refuses to publish a version whose section has no date.
 
+## 0.8.1 - Unreleased
+
+- A test case can check `RETURN-CODE` ([#35](https://github.com/abstracta/cobalto/issues/35)). Each `EXPECT` and `VERIFY` is a `CALL` into Cobalto's library, and with `--coverage` the program calls the coverage collector right before it returns; with the compilers that have `RETURN-CODE`, each of those calls set it to zero. `EXPECT RETURN-CODE` read 0 after any other assert, so a check that expected 0 passed on a program that returned 12, and with `--coverage` it read 0 even as the first assert. When the suite or the program under test uses `RETURN-CODE` (for an external suite, any program in `sources`), the generated code now keeps it across those calls, sets it to zero at the start of each test case and sets it to zero before the suite returns. That also fixes a run that ended with exit code 1 and no failed assert: the return code left by the last test case became the exit code of the test binary. Nothing changes for a suite and a program that do not use `RETURN-CODE`, which COBOL 85 does not have.
+
 ## 0.8.0 - 2026-11-22
 
 First release published on PyPI: `pip install cobalto` installs the `cobalto` command and its short alias `cblt`.

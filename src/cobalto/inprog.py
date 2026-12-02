@@ -39,7 +39,7 @@ import re
 from . import coverage as covmod
 from .cobolgen import CobolWriter
 from .cobparse import Program, ParseError, VERBS
-from .dsl import DslError, gen_expect
+from .dsl import RC_SAVE, DslError, gen_expect, lib_call, suite_uses_return_code
 from .messages import CobaltoError, warn
 
 FILE_OPS = ("READ", "WRITE", "REWRITE", "DELETE", "START", "OPEN", "CLOSE")
@@ -122,9 +122,15 @@ def words_of(text):
     return [w.upper() for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]*", text)]
 
 
+def program_uses_return_code(prog):
+    """Whether the program names the RETURN-CODE special register (an
+    extension to COBOL 85) anywhere in its code or its copybooks."""
+    return any(t.kind == "word" and t.up == "RETURN-CODE" for t in prog.tokens)
+
+
 def classify_cases(suite, prog, entry):
     """What each case looks at. "interface" if it only touches the boundary of
-    the program (LINKAGE, file records, CALL, clock, STOP, its own fields);
+    the program (LINKAGE, file records, CALL, clock, STOP, RETURN-CODE, its own fields);
     "internal" if it executes a paragraph that is not the entry, mocks a
     paragraph, counts a paragraph, or uses a field of the program's
     WORKING-STORAGE outside a MOCK. BEFORE-EACH and AFTER-EACH do not count.
@@ -169,6 +175,10 @@ class Generator:
     def __init__(self, suite, prog):
         self.s, self.p = suite, prog
         self.w = CobolWriter(limit=72 if prog.fmt == "fixed" else 250)
+        # RETURN-CODE survives Cobalto's own CALLs, and is zero at the start
+        # of each case and when the suite returns, only when someone uses it
+        self.keep_rc = self.w.keep_rc = program_uses_return_code(prog) or (
+            suite is not None and suite_uses_return_code(suite))
         self.targets = {}
         self.sites_by_start = {}
         self.mocked_ranges = []     # (start, end) of statements rewritten with EVALUATE
@@ -698,15 +708,15 @@ class Generator:
         if v.mode == "exact":
             w.b(f"MOVE {n} TO CBLT-EXP-NUM", origin)
             w.b(f"MOVE CBLT-HIT({c}) TO CBLT-ACT-NUM", origin)
-            w.b('CALL "CBLTEQN" USING CBLT-CTX', origin)
+            lib_call(w, 'CALL "CBLTEQN" USING CBLT-CTX', origin)
         elif v.mode == "atleast":
             w.b(f"COMPUTE CBLT-EXP-NUM = {n} - 1", origin)
             w.b(f"MOVE CBLT-HIT({c}) TO CBLT-ACT-NUM", origin)
-            w.b('CALL "CBLTGT" USING CBLT-CTX', origin)
+            lib_call(w, 'CALL "CBLTGT" USING CBLT-CTX', origin)
         else:
             w.b(f"COMPUTE CBLT-EXP-NUM = {n} + 1", origin)
             w.b(f"MOVE CBLT-HIT({c}) TO CBLT-ACT-NUM", origin)
-            w.b('CALL "CBLTLT" USING CBLT-CTX', origin)
+            lib_call(w, 'CALL "CBLTLT" USING CBLT-CTX', origin)
 
     def emit_run(self, text, origin):
         """RUN [USING a b c]: executes the original flow through its entry.
@@ -767,6 +777,9 @@ class Generator:
         w.a("CBLT-DONE.")
         if self.cov is not None:
             self.cov.emit_flush(w)
+        if self.keep_rc:
+            # the return code of the last case must not become the exit code of the test binary
+            w.b("MOVE ZERO TO RETURN-CODE")
         w.b("EXIT PROGRAM.")
         w.a("CBLT-RESET.")
         w.b(f"PERFORM VARYING CBLT-I FROM 1 BY 1 UNTIL CBLT-I > {max(1, self.nmodes)}")
@@ -777,6 +790,8 @@ class Generator:
         w.b("END-PERFORM")
         w.b("MOVE ZERO TO CBLT-READ-COUNT CBLT-WRITE-COUNT CBLT-CALL-COUNT")
         w.b("SET CBLT-NOT-AT-END TO TRUE")
+        if self.keep_rc:
+            w.b("MOVE ZERO TO RETURN-CODE")
         w.b("SET CBLT-NOT-STOPPED TO TRUE.")
         w.a("CBLT-BEFORE.")
         self.emit_stmts(s.before)
@@ -823,7 +838,7 @@ class Generator:
         w.move_literal("the case did not finish: the program fell off the end", "CBLT-MSG", None)
         w.b('MOVE "THE CASE TO FINISH" TO CBLT-EXP')
         w.b('MOVE "FELL OFF THE END OF THE PROGRAM" TO CBLT-ACT')
-        w.b('CALL "CBLTEQ" USING CBLT-CTX')
+        lib_call(w, 'CALL "CBLTEQ" USING CBLT-CTX', None)
         w.b("ADD 1 TO CBLT-CASE-NR")
         w.b("GO TO CBLT-DISPATCH.")
 
@@ -832,6 +847,8 @@ class Generator:
         w.comment("CBLT: control items for cases and mocks")
         w.a("01  CBLT-CASE-NAME            PIC X(60).")
         w.a("01  CBLT-CASE-STAT            PIC X.")
+        if self.keep_rc:
+            w.a(f"01  {RC_SAVE}              PIC S9(9).")
         w.a("01  CBLT-MOCK-CTL.")
         w.b("05  CBLT-I                PIC 9(3).")
         w.b("05  CBLT-CASE-NR          PIC 9(3).")
@@ -1044,7 +1061,7 @@ def generate(suite, prog_path, copy_dirs, with_coverage=False):
         raise InProgramError("E404", detail=str(e))
     g = Generator(suite, prog)
     if with_coverage:
-        g.cov = covmod.Plan(prog)
+        g.cov = covmod.Plan(prog, keep_rc=g.keep_rc)
     return g.generate(), g.cov
 
 
@@ -1055,5 +1072,5 @@ def generate_coverage(prog_path, copy_dirs):
     except ParseError as e:
         raise InProgramError("E404", detail=str(e))
     g = Generator(None, prog)
-    g.cov = covmod.Plan(prog)
+    g.cov = covmod.Plan(prog, keep_rc=g.keep_rc)
     return g.generate_coverage_copy(), g.cov

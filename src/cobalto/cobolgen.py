@@ -12,6 +12,9 @@ class CobolWriter:
         self.lines = []
         self.origin = []
         self.limit = limit
+        # True when the suite or the program under test uses RETURN-CODE:
+        # the CALLs to Cobalto's library then keep its value (dsl.lib_call)
+        self.keep_rc = False
 
     def a(self, text, origin=None):
         self._emit(AREA_A + text, origin)

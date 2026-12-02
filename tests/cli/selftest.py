@@ -531,6 +531,139 @@ def mock_read(p):
     p.write("tests/READONLY.cblt", SUITE_READONLY)
 
 
+ACCTRC = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ACCTRC.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-AMOUNT                 PIC S9(7)V99.
+       01  LK-STATUS                 PIC X(8).
+       PROCEDURE DIVISION USING LK-AMOUNT LK-STATUS.
+       0000-MAIN.
+           IF LK-AMOUNT < 0
+               MOVE "REJECTED" TO LK-STATUS
+               MOVE 12 TO RETURN-CODE
+           ELSE
+               MOVE "POSTED" TO LK-STATUS
+               MOVE 0 TO RETURN-CODE
+           END-IF
+           GOBACK.
+"""
+SUITE_ACCTRC = """\
+       TESTSUITE TSTACCRC 'Return code of a posting'
+
+       WORKING-STORAGE SECTION.
+       01  WS-AMOUNT                 PIC S9(7)V99.
+       01  WS-STATUS                 PIC X(8).
+
+       TESTCASE 'a negative amount is rejected with 12'
+           MOVE -5 TO WS-AMOUNT
+           CALL "ACCTRC" USING WS-AMOUNT WS-STATUS
+           EXPECT WS-STATUS TO BE 'REJECTED'
+           EXPECT RETURN-CODE TO BE NUMERIC 12
+           EXPECT RETURN-CODE TO BE GREATER THAN 8
+
+       TESTCASE 'each case starts with 0'
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'the last case leaves 12 behind'
+           MOVE -5 TO WS-AMOUNT
+           CALL "ACCTRC" USING WS-AMOUNT WS-STATUS
+"""
+POSTBTCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. POSTBTCH.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-ACCOUNT                PIC X(8) VALUE "AC000001".
+       01  WS-AMOUNT                 PIC S9(7)V99 VALUE 100.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           CALL "ACCTPOST" USING WS-ACCOUNT WS-AMOUNT
+           IF RETURN-CODE NOT = 0
+               MOVE 16 TO RETURN-CODE
+               STOP RUN
+           END-IF
+           MOVE 0 TO RETURN-CODE
+           STOP RUN.
+"""
+SUITE_POSTBTCH = """\
+       TESTSUITE TSTPOSRC 'Return code of a batch step'
+       PROGRAM POSTBTCH
+
+       TESTCASE 'the posting fails: the step ends with 16'
+           MOCK CALL 'ACCTPOST'
+               MOVE 8 TO RETURN-CODE
+               EXPECT WS-ACCOUNT TO BE 'AC000001'
+           END-MOCK
+           RUN
+           VERIFY CALL 'ACCTPOST' HAPPENED ONCE
+           VERIFY STOP HAPPENED ONCE
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+
+       TESTCASE 'the posting works: the step ends with 0'
+           MOCK CALL 'ACCTPOST'
+           END-MOCK
+           RUN
+           VERIFY STOP HAPPENED ONCE
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'the last case leaves 16 behind'
+           MOCK CALL 'ACCTPOST'
+               MOVE 8 TO RETURN-CODE
+           END-MOCK
+           RUN
+"""
+
+
+def check_rc_run(p):
+    """The same project without coverage: every case passes and the return
+    code of the last case does not become the exit code of the binary."""
+    r = subprocess.run([*CLI, "test", "--json"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    doc = json.loads(r.stdout)
+    assert r.returncode == 0 and doc["ok"], (r.returncode, r.stderr[-2000:])
+    assert doc["binary_exit"] == 0 and doc["totals"]["failed_asserts"] == 0, doc["totals"]
+
+
+@scenario("RC-EXT", "RETURN-CODE after a CALL survives the asserts and coverage, and does not leak out of the suite",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  a negative amount is rejected with 12", "PASS  each case starts with 0",
+                  "Cases: 3  Asserts: 4  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def rc_ext(p):
+    p.write("src/ACCTRC.cbl", ACCTRC)
+    p.write("tests/ACCTRC.cblt", SUITE_ACCTRC)
+    check_rc_run(p)
+
+
+@scenario("RC-LEAK", "a suite that never names RETURN-CODE: the return code of its last case does not become the exit code",
+          rc=0, expect=("Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)",))
+def rc_leak(p):
+    p.write("src/ACCTRC.cbl", ACCTRC)
+    p.write("tests/ACCTRC.cblt", """\
+       TESTSUITE TSTACCLK 'Posting without looking at the return code'
+
+       WORKING-STORAGE SECTION.
+       01  WS-AMOUNT                 PIC S9(7)V99.
+       01  WS-STATUS                 PIC X(8).
+
+       TESTCASE 'a negative amount is rejected'
+           MOVE -5 TO WS-AMOUNT
+           EXPECT WS-AMOUNT TO BE LESS THAN 0
+           CALL "ACCTRC" USING WS-AMOUNT WS-STATUS
+""")
+
+
+@scenario("RC-IN","RETURN-CODE after RUN, and set in a MOCK CALL, survives the asserts and coverage",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  the posting fails: the step ends with 16", "PASS  the posting works: the step ends with 0",
+                  "Cases: 3  Asserts: 6  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)",
+                  "Interface cases: 3  internal: 0"))
+def rc_in(p):
+    p.write("src/POSTBTCH.cbl", POSTBTCH)
+    p.write("tests/POSTBTCH.cblt", SUITE_POSTBTCH)
+    check_rc_run(p)
+
+
 # --- E1xx: project and profiles -----------------------------------------
 @scenario("E100", "no suite matches --filter", args=("test", "--filter", "ZZZ"), rc=2,
           expect=("CBLT-E100",))
