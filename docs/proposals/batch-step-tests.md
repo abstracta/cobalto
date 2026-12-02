@@ -1,6 +1,6 @@
 # Proposal: batch step tests
 
-**Status:** a proposal for discussion. Nothing in this document is implemented.
+**Status:** accepted on 2026-12-02, with the decisions of section 10. Nothing in this document is implemented yet.
 **Scope:** the DSL, the generated COBOL, the CLI and the profiles. Nothing changes in the COBOL core (`src/cobalto/lib/`).
 **Builds on:** [abstracta/cobalto#36](https://github.com/abstracta/cobalto/pull/36), merged, which makes `RETURN-CODE` checkable ([abstracta/cobalto#35](https://github.com/abstracta/cobalto/issues/35)), and [abstracta/cobalto#42](https://github.com/abstracta/cobalto/pull/42), merged, which keeps the `VERIFY` counters from wrapping ([abstracta/cobalto#41](https://github.com/abstracta/cobalto/issues/41)).
 **Roadmap:** the "Batch steps" row of the roadmap to 1.0 in the README points to [abstracta/cobalto#38](https://github.com/abstracta/cobalto/issues/38), which this document designs.
