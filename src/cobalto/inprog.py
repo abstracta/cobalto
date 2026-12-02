@@ -13,12 +13,15 @@ Generates a copy of the program under test with the tests injected:
   - each mockable point (paragraph, CALL, file statement, EXEC SQL,
     ACCEPT FROM DATE/TIME) is rewritten as
         ADD 1 TO CBLT-HIT(c)
+            ON SIZE ERROR CONTINUE
+        END-ADD
         EVALUATE CBLT-MODE(m)
             WHEN v  <mock v>
             WHEN OTHER <original statement>
         END-EVALUATE
     with one mode per target, which each case sets and CBLT-RESET
-    clears, and one counter per target and operation for VERIFY.
+    clears, and one counter per target and operation for VERIFY. A
+    counter that reaches 999999999 stays there instead of wrapping.
 
 The body of a mocked paragraph goes into the WHEN OTHER without its
 periods; the statements that relied on the period to close get their
@@ -39,7 +42,7 @@ import re
 from . import coverage as covmod
 from .cobolgen import AREA_B, CobolWriter
 from .cobparse import Program, ParseError, VERBS
-from .dsl import RC_SAVE, DslError, gen_expect, lib_call, suite_uses_return_code
+from .dsl import COUNTER_DIGITS, RC_SAVE, DslError, gen_expect, lib_call, suite_uses_return_code
 from .messages import CobaltoError, warn
 
 RC_STOP = "CBLT-RC-STOP"      # RETURN-CODE at the first stop of the case
@@ -526,12 +529,22 @@ class Generator:
             k = m
             self.last_line = L
 
+    def emit_hit(self, c, origin, indent=0):
+        """Counts one hit for VERIFY. ON SIZE ERROR keeps a full counter
+        at its largest value instead of wrapping it to zero; a VERIFY
+        count is at most one below that value (dsl.MAX_VERIFY_COUNT), so
+        a full counter fails every VERIFY it could otherwise pass."""
+        w = self.w
+        w.b(f"ADD 1 TO CBLT-HIT({c})", origin, indent)
+        w.b("ON SIZE ERROR CONTINUE", origin, indent + 4)
+        w.b("END-ADD", origin, indent)
+
     def emit_para(self, tgt, para, indent):
         p, w = self.p, self.w
         o = self.origin(para.line)
         w.a(f"{para.name}.", o)
         c = tgt.counters[""]
-        w.b(f"ADD 1 TO CBLT-HIT({c})", o)
+        self.emit_hit(c, o)
         self.last_line = p.tokens[para.header + 1].end_line
         if not tgt.mocks:
             # VERIFY only: count and leave the body as is
@@ -601,7 +614,7 @@ class Generator:
         site = sites[0]
         tgt = site.target
         c = tgt.counters[site.op if tgt.kind == "FILE" else ""]
-        w.b(f"ADD 1 TO CBLT-HIT({c})", o, indent)
+        self.emit_hit(c, o, indent)
         if tgt.kind == "STOP":
             # STOP RUN / GOBACK / EXIT PROGRAM of the original: ends the case, not the process
             if self.keep_rc:
@@ -715,7 +728,7 @@ class Generator:
                 continue
             tgt = site.target
             c = tgt.counters[verb]
-            w.b(f"ADD 1 TO CBLT-HIT({c})", o, indent)
+            self.emit_hit(c, o, indent)
             if not tgt.mocks:
                 w.b(plain, o, indent)
                 continue
@@ -896,9 +909,9 @@ class Generator:
         w.a("01  CBLT-MOCK-CTL.")
         w.b("05  CBLT-I                PIC 9(3).")
         w.b("05  CBLT-CASE-NR          PIC 9(3).")
-        w.b("05  CBLT-READ-COUNT       PIC 9(5).")
-        w.b("05  CBLT-WRITE-COUNT      PIC 9(5).")
-        w.b("05  CBLT-CALL-COUNT       PIC 9(5).")
+        w.b(f"05  CBLT-READ-COUNT       PIC 9({COUNTER_DIGITS}).")
+        w.b(f"05  CBLT-WRITE-COUNT      PIC 9({COUNTER_DIGITS}).")
+        w.b(f"05  CBLT-CALL-COUNT       PIC 9({COUNTER_DIGITS}).")
         w.b('05  CBLT-AT-END-FLAG      PIC X VALUE "N".')
         w.b('88  CBLT-AT-END       VALUE "Y".', None, 4)
         w.b('88  CBLT-NOT-AT-END   VALUE "N".', None, 4)
@@ -908,7 +921,7 @@ class Generator:
         w.b("05  CBLT-MODE-TAB.")
         w.b(f"10  CBLT-MODE         PIC 9(3) OCCURS {max(1, self.nmodes)} TIMES.", None, 4)
         w.b("05  CBLT-HIT-TAB.")
-        w.b(f"10  CBLT-HIT          PIC 9(5) OCCURS {max(1, self.ncounters)} TIMES.", None, 4)
+        w.b(f"10  CBLT-HIT          PIC 9({COUNTER_DIGITS}) OCCURS {max(1, self.ncounters)} TIMES.", None, 4)
         if self.cov is not None:
             self.cov.emit_ws(w)
         if self.s.ws:

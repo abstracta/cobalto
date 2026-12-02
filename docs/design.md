@@ -186,6 +186,8 @@ Each mocked target (a paragraph, a called program, a file, an SQL statement, the
 
 ```cobol
            ADD 1 TO CBLT-HIT(c)
+               ON SIZE ERROR CONTINUE
+           END-ADD
            EVALUATE CBLT-MODE(m)
            WHEN 1
                <the code of mock variant 1>
@@ -196,7 +198,7 @@ Each mocked target (a paragraph, a called program, a file, an SQL statement, the
 
 A reset paragraph clears every mode and counter before each test case, and the case sets the modes of the mocks it declares. So a mock lives only in its test case, and the original code is still there for the others. This was the main design choice of the mode: with mocks applied once for a whole suite, testing the real paragraph and a replaced one would need two suites.
 
-`VERIFY` expands to the existing numeric asserts on the hit counters. A target that only has a `VERIFY` gets a counter and no `EVALUATE`.
+`VERIFY` expands to the existing numeric asserts on the hit counters. A target that only has a `VERIFY` gets a counter and no `EVALUATE`. A counter is `PIC 9(9)`, and `ON SIZE ERROR` keeps it at 999,999,999 instead of letting it wrap to zero, which would make `NEVER HAPPENED` pass. The parser accepts counts up to 999,999,998, so a full counter fails every `VERIFY` it could otherwise pass.
 
 By kind of target:
 

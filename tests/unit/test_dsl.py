@@ -6,8 +6,8 @@ import support
 from support import TempDirTestCase, fixed, line_of
 
 from cobalto.cobolgen import CobolWriter
-from cobalto.dsl import (RC_SAVE, DslError, gen_expect, gen_suite, mentions_return_code, parse_dsl,
-                         parse_verify, suite_uses_return_code)
+from cobalto.dsl import (COUNTER_DIGITS, MAX_VERIFY_COUNT, RC_SAVE, DslError, gen_expect, gen_suite,
+                         mentions_return_code, parse_dsl, parse_verify, suite_uses_return_code)
 from cobalto.messages import CobaltoError
 
 EXTERNAL = """
@@ -527,6 +527,26 @@ class ParseVerifyTest(unittest.TestCase):
 
     def test_count_must_be_a_number(self):
         self.assert_rejected("PARAGRAPH 2100-CALC HAPPENED MANY TIMES")
+
+    def test_largest_count_is_one_below_a_full_counter(self):
+        self.assertEqual(MAX_VERIFY_COUNT, 10 ** COUNTER_DIGITS - 2)
+        for form, mode in (("HAPPENED {} TIMES", "exact"), ("HAPPENED AT LEAST {} TIMES", "atleast"),
+                           ("HAPPENED NO MORE THAN {} TIMES", "nomore")):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.fields("READ CUST-FILE " + form.format(MAX_VERIFY_COUNT)),
+                                 ("READ", "CUST-FILE", mode, MAX_VERIFY_COUNT))
+
+    def test_count_a_counter_cannot_check_is_rejected(self):
+        # 999999999 is what a full counter holds; a 16-digit count would also
+        # lose its high-order digits in CBLT-EXP-NUM (S9(15)V9(3)) and pass
+        for count in (MAX_VERIFY_COUNT + 1, 1000000000000000, 10 ** 20):
+            for form in ("HAPPENED {} TIMES", "HAPPENED AT LEAST {} TIMES", "HAPPENED NO MORE THAN {} TIMES"):
+                with self.subTest(count=count, form=form):
+                    detail = self.assert_rejected("PARAGRAPH 1000-TICK " + form.format(count))
+                    self.assertIn(f"the count {count} is above {MAX_VERIFY_COUNT}", detail)
+
+    def test_leading_zeros_do_not_count_against_the_limit(self):
+        self.assertEqual(self.fields("CALL 'RATES' HAPPENED 0000000000000002 TIMES"), ("CALL", "'RATES'", "exact", 2))
 
 
 class GenExpectTest(unittest.TestCase):
