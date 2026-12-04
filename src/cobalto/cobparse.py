@@ -205,45 +205,57 @@ def detect_format(text_lines):
     return "fixed"
 
 
-def fixed_code(text):
-    """The code area of a fixed-format line, columns 8 to 72. The compiler
-    counts columns in bytes (GnuCOBOL 3.2 cuts a line at its 72nd byte),
-    so the area ends at the 72nd byte of the line as it is written: a
-    character outside ASCII takes two or more in UTF-8, and a byte of a
-    source that is not UTF-8, kept as a surrogate (load_lines), takes one.
-    A character cut by that column is left out: the cut of cobolgen.cut,
-    written here so that the parser imports nothing. It starts at the 8th
-    character: token columns are positions in the text of the line, which
-    the in-program copy cuts at a token."""
+def fixed_columns(text):
+    """Where columns 7, 8 and 73 of a fixed-format line start, as positions
+    in its text. The compiler counts columns in bytes (GnuCOBOL 3.2 reads
+    the indicator at the 7th byte and cuts a line at its 72nd), so they are
+    counted in the bytes the line is written with: a character outside
+    ASCII takes two or more in UTF-8, and a byte of a source that is not
+    UTF-8, kept as a surrogate (load_lines), takes one. Column 7 is the
+    character that holds the 7th byte, even when it starts before it (the
+    compiler rejects such an indicator); column 8 is the first character
+    that starts after it; column 73 is the first character that does not
+    end by the 72nd byte, so a character cut by that column is left out of
+    the code area. Written here so that the parser imports nothing."""
     if text.isascii():
-        return text[7:72]
+        n = len(text)
+        return min(6, n), min(7, n), min(72, n)
+    c7 = c8 = None
     used = 0
     for i, ch in enumerate(text):
-        used += len(ch.encode("utf-8", "surrogateescape"))
-        if used > 72:
-            return text[7:i]
-    return text[7:]
+        size = len(ch.encode("utf-8", "surrogateescape"))
+        if c7 is None and used + size > 6:
+            c7 = i
+        if c8 is None and used >= 7:
+            c8 = i
+        if used + size > 72:
+            return c7, c8, i
+        used += size
+    n = len(text)
+    return (n if c7 is None else c7), (n if c8 is None else c8), n
 
 
 def classify(raw, fmt):
     """Return (kind, code, code_col) for a physical line."""
     text = raw.expandtabs(8).rstrip("\n").rstrip()
     if fmt == "fixed":
-        if len(text) <= 6 or not text[6:].strip():
-            return "blank", "", 8
-        ind = text[6]
-        code = fixed_code(text)
+        c7, c8, c73 = fixed_columns(text)
+        col = c8 + 1          # column 8, as a position in the text: tokens index the line
+        if not text[c7:].strip():
+            return "blank", "", col
+        ind = text[c7]
+        code = text[c8:c73]
         if ind in "*/":
-            return "comment", "", 8
+            return "comment", "", col
         if ind in "Dd":
-            return "comment", "", 8
+            return "comment", "", col
         if ind == "-":
-            return "cont", code, 8
+            return "cont", code, col
         if ind == "$":
-            return "directive", "", 8
+            return "directive", "", col
         if code.lstrip().startswith(">>") or code.lstrip().startswith("$"):
-            return "directive", "", 8
-        return "code", code, 8
+            return "directive", "", col
+        return "code", code, col
     s = text.lstrip()
     if not s:
         return "blank", "", 1
