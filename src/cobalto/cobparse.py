@@ -7,6 +7,9 @@ the CLI to rewrite a program in in-program mode:
   - fixed format (columns 1-6 sequence, 7 indicator, 8-72 code) and
     free format; comments, debug lines and literal continuations with
     "-" in column 7
+  - literals joined with "&" (COBOL 2002), in either format: each
+    literal and each "&" is a token of its own, so a statement that
+    joins literals over several lines keeps its extent
   - COPY name [OF/IN lib] [REPLACING ...] resolved by looking for the
     copybook in a list of directories; the expanded text remembers
     which file and line each line came from
@@ -21,8 +24,8 @@ the CLI to rewrite a program in in-program mode:
     IF/ELSE, EVALUATE/WHEN, inline PERFORM, SEARCH and EXEC ... END-EXEC
 
 What it does not do: validate syntax, resolve types, REPLACE, nested
-programs, free format with "&" continuation. If something is not
-understood, it advances token by token without breaking.
+programs. If something is not understood, it advances token by token
+without breaking.
 """
 import os
 import re
@@ -1161,6 +1164,9 @@ class Program:
         return d
 
     def _write_details(self, st):
+        """The record, and the texts of the tokens after FROM (None without
+        FROM). FROM can be literals joined with & over several lines, so its
+        tokens are kept apart for the copy to split them."""
         d = {"record": self.tokens[st.start + 1].text, "from": None}
         j = st.start + 2
         while j < st.main_end:
@@ -1170,7 +1176,7 @@ class Program:
                 while k < st.main_end and self.up(k) not in ("BEFORE", "AFTER", "WITH", "LOCK"):
                     parts.append(self.tokens[k].text)
                     k += 1
-                d["from"] = " ".join(parts)
+                d["from"] = parts
                 break
             j += 1
         return d
