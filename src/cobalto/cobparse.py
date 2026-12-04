@@ -235,6 +235,33 @@ def fixed_columns(text):
     return (n if c7 is None else c7), (n if c8 is None else c8), n
 
 
+# What the parser reads in column 7 of a fixed-format line: a space, a
+# comment (* and /), a continuation (-), a debugging line (D and d) and a
+# directive ($, as in $SET, and >> written from column 7). GnuCOBOL 3.2.0
+# rejects any other byte there ("invalid indicator"), in each of the
+# dialects that tests/dialects checks, so the parser does not know what such
+# a line is: unknown_indicator finds it.
+INDICATORS = " */-Dd$"
+
+
+def unknown_indicator(raw):
+    """The byte in column 7 of a fixed-format line when it is not an
+    indicator the parser knows, as a message shows it: 'X' when it is
+    printable ASCII and X'91' otherwise; None when it is one, or when the
+    line ends before column 7. Column 7 is the 7th byte of the line as it is
+    written, as the compiler counts it: in UTF-8, a character outside ASCII
+    in the sequence area moves it, and one that holds bytes 6 and 7 puts
+    its second byte there, which is what the compiler reports (for
+    fixed_columns, that character is column 7)."""
+    data = raw.expandtabs(8).encode("utf-8", "surrogateescape")
+    ind = data[6:7]
+    if not ind or ind.decode("latin-1") in INDICATORS or data[6:8] == b">>":
+        return None
+    if 0x20 < ind[0] < 0x7F:
+        return f"'{ind.decode('ascii')}'"
+    return f"X'{ind[0]:02X}'"
+
+
 def classify(raw, fmt):
     """Return (kind, code, code_col) for a physical line."""
     text = raw.expandtabs(8).rstrip("\n").rstrip()
@@ -378,8 +405,13 @@ def has_exec_sql(path):
     return re.search(r"(?<![A-Za-z0-9-])EXEC\s+SQL" + _NAME_END, text, re.I) is not None
 
 
-def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None, sql_stub=False, _in_proc=False):
+def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None, sql_stub=False, _in_proc=False, unknown=None):
     """Read a source file, expand COPY and return (format, [Line]).
+
+    unknown: a list that receives (file, line, character) for each line of
+    the file, and then of each copybook as it is expanded, that has in
+    column 7 a character that is not an indicator (unknown_indicator), read
+    before REPLACING, as the compiler reads it.
 
     sql_stub: there is no precompiler, so this does what one would do with
     the declarations: EXEC SQL INCLUDE SQLCA becomes SQLCA_LINES, EXEC SQL
@@ -393,11 +425,16 @@ def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None, sql_stub=Fa
     in-program and instrumented copies hold the bytes of the program, and
     of its copybooks, whatever their code page."""
     with open(path, encoding="utf-8", errors="surrogateescape") as fh:
-        raw = fh.read().splitlines()
+        raw = written = fh.read().splitlines()
     if _reps:
         raw = apply_replacing(raw, _reps)
     if fmt is None:
         fmt = detect_format(raw)
+    if unknown is not None and fmt == "fixed":
+        for n, line in enumerate(written, 1):
+            ind = unknown_indicator(line)
+            if ind:
+                unknown.append((path, n, ind))
     dirs = [os.path.dirname(os.path.abspath(path))] + list(copy_dirs or [])
     out = []
     i = 0
@@ -427,7 +464,7 @@ def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None, sql_stub=Fa
                                              f"(searched in {', '.join(dirs)}); referenced in {path}:{i + 1}")
                         if _depth > 20:
                             raise ParseError(f"EXEC SQL INCLUDE nested too deeply at {path}:{i + 1}")
-                        _, sub = load_lines(cp, copy_dirs, fmt, _depth + 1, None, sql_stub, _in_proc)
+                        _, sub = load_lines(cp, copy_dirs, fmt, _depth + 1, None, sql_stub, _in_proc, unknown)
                         out.extend(sub)
                 i = j + 1
                 continue
@@ -453,7 +490,7 @@ def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None, sql_stub=Fa
                                      f"(searched in {', '.join(dirs)}); referenced in {path}:{i + 1}")
                 if _depth > 20:
                     raise ParseError(f"COPY nested too deeply at {path}:{i + 1}")
-                _, sub = load_lines(cp, copy_dirs, fmt, _depth + 1, reps, sql_stub, _in_proc)
+                _, sub = load_lines(cp, copy_dirs, fmt, _depth + 1, reps, sql_stub, _in_proc, unknown)
                 out.extend(sub)
                 i = j + 1
                 continue
@@ -463,6 +500,15 @@ def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None, sql_stub=Fa
         for n, ln in enumerate(out, 1):
             ln.no = n
     return fmt, out
+
+
+def unknown_indicators(path, copy_dirs=None, sql_stub=False):
+    """[(file, line, character)] of the lines of a program and of its
+    copybooks that have in column 7 a character that is not an indicator,
+    as Program.unknown_indicators lists them, without parsing the program."""
+    found = []
+    load_lines(path, copy_dirs, sql_stub=sql_stub, unknown=found)
+    return found
 
 
 # ---------------------------------------------------------------- tokenizer
@@ -609,7 +655,11 @@ class Program:
         declarations, for a profile with "exec_sql": "mock" (see load_lines)."""
         self.path = path
         self.sql_stub = sql_stub
-        self.fmt, self.lines = load_lines(path, copy_dirs, sql_stub=sql_stub)
+        # [(file, line, character)]: a character in column 7 that is not an
+        # indicator. The parser reads such a line as code, and a copy that
+        # rewrites it does not keep that character (see load_lines).
+        self.unknown_indicators = []
+        self.fmt, self.lines = load_lines(path, copy_dirs, sql_stub=sql_stub, unknown=self.unknown_indicators)
         self.tokens = tokenize(self.lines, self.fmt)
         self.line_by_no = {ln.no: ln for ln in self.lines}
         self.first_tok_of_line = {}

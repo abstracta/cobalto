@@ -279,7 +279,7 @@ GnuCOBOL can report coverage through gcov, and Cobalto has a profile for that. O
 
 **Remote hosts need nothing special.** The instrumented copies are sources like any other, and the counters come back in the same results file.
 
-What is left out: `DECLARATIVES`, a bare `EXIT`, conditions in `PERFORM UNTIL` and `SEARCH WHEN`, and `ALTER`. A source file with several programs, or with a copybook that cannot be found, is compiled without instrumentation and a warning (`CBLT-W305`).
+What is left out: `DECLARATIVES`, a bare `EXIT`, conditions in `PERFORM UNTIL` and `SEARCH WHEN`, and `ALTER`. A source file with several programs, with a copybook that cannot be found, or with a character in column 7 that is not an indicator the parser knows, is compiled without instrumentation and a warning (`CBLT-W305`). The last case is about faithfulness: the copy indents each line it rewrites with spaces, so the character would never reach the compiler, which, for GnuCOBOL 3.2, rejects the line. The in-program copy has no original to fall back to, so it leaves that judgment to the compile of the original program, and a program the build does not compile stops the run (`CBLT-E406`).
 
 **Reports.** LCOV, Cobertura XML and SonarQube's generic coverage format, all written from the same map and counters. Sonar has no coverage importer for COBOL, so the generic format is the only documented route.
 

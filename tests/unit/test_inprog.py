@@ -2,7 +2,8 @@
 RETURN-CODE, the VERIFY counters it keeps, and embedded SQL with an SQL
 precompiler ("exec_sql": "precompiler") and without one ("mock"), how
 it fits text outside ASCII in 72 columns, which a compiler counts in
-bytes, and how it keeps the bytes of a program that is not UTF-8.
+bytes, how it keeps the bytes of a program that is not UTF-8, and what the
+copies do with a character in column 7 that is not an indicator.
 
 The copies are generated from small synthetic programs and suites. No
 compiler is needed: the tests read the generated lines.
@@ -941,6 +942,49 @@ class SourceNotUtf8Test(TempDirTestCase):
         labels = [b["label"] for b in plan.to_json("LATPROG.cbl")["branches"]]
         self.assertIn('WHEN "Ñ"', labels)
         self.assertIn('WS-NAME(1:1) = "Ç" true', labels)
+
+
+class UnknownIndicatorTest(TempDirTestCase):
+    """A character in column 7 that is not an indicator Cobalto knows.
+    GnuCOBOL 3.2 rejects the line, and the copies indent a statement they
+    rewrite with spaces, so that character would not reach the compiler."""
+
+    PROGRAM = "\n".join([
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. BADIND.",
+        "       DATA DIVISION.",
+        "       WORKING-STORAGE SECTION.",
+        "       01  WS-A                      PIC 9(4) VALUE 0.",
+        "       PROCEDURE DIVISION.",
+        "       MAIN-PARA.",
+        "      X   ADD 1 TO WS-A GOBACK.",
+        ""])
+
+    def setUp(self):
+        super().setUp()
+        self.prog = self.write("BADIND.cbl", self.PROGRAM)
+
+    def test_the_instrumented_copy_is_not_made(self):
+        """build.instrument_sources then compiles the original (CBLT-W305)."""
+        with self.assertRaises(ValueError) as cm:
+            inprog.generate_coverage(self.prog, [])
+        self.assertIn(f"{self.prog}:8 has 'X' in column 7", str(cm.exception))
+
+    def test_the_in_program_copy_is_made(self):
+        """build.check_unknown_indicators decides: the compile of the
+        original reports the line, when the build compiles it."""
+        suite = parse_dsl(self.write("BAD.cblt", fixed("""
+            TESTSUITE TSTBAD 'A program the compiler rejects'
+            PROGRAM BADIND
+
+            TESTCASE 'adds one'
+                PERFORM MAIN-PARA
+                EXPECT WS-A TO BE NUMERIC 1
+        """)))
+        for with_coverage in (False, True):
+            with self.subTest(coverage=with_coverage):
+                w, _ = inprog.generate(suite, self.prog, [], with_coverage=with_coverage)
+                self.assertFalse([line for line in w.lines if line[6:7] == "X"])
 
 
 if __name__ == "__main__":

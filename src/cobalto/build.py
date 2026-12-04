@@ -6,7 +6,7 @@ import re
 from . import coverage as covmod
 from . import inprog
 from .cobolgen import open_source
-from .cobparse import Line, classify, detect_format, fixed_columns, has_exec_sql, tokenize
+from .cobparse import Line, classify, detect_format, fixed_columns, has_exec_sql, tokenize, unknown_indicators
 from .config import EXEC_SQL_MODES, copy_dirs_of
 from .driver import driver_source
 from .dsl import QUOTED, DslError, gen_suite, mentions_return_code, parse_dsl
@@ -117,13 +117,37 @@ def resolve_program(spec, cfg, suite_file):
 
 
 def gen_inprogram(s, cfg, coverage, gen, exec_sql=EXEC_SQL_MODES[0]):
-    """In-program copy of the program under test with the suite injected."""
+    """In-program copy of the program under test with the suite injected.
+    Returns (writer, path of the program under test)."""
     prog_path = resolve_program(s.program, cfg, s.file)
     w, plan = inprog.generate(s, prog_path, copy_dirs_of(cfg), with_coverage=coverage, exec_sql=exec_sql)
     gen.inprog[s.id] = os.path.basename(prog_path)
     if plan is not None:
         gen.cov_map.setdefault(plan.name, plan.to_json(prog_path))
-    return w
+    return w, prog_path
+
+
+def check_unknown_indicators(programs, compiled, cfg, exec_sql):
+    """An in-program copy indents each line it rewrites with spaces, so it
+    does not keep a character in column 7 that is not an indicator, which
+    GnuCOBOL 3.2 rejects. When the build compiles the original program as
+    written (it is in sources, and with coverage it is not instrumented:
+    instrument_sources), the compiler judges that line. A program under
+    test that the build does not compile, because it is not in sources or
+    because without_exec_sql left it out, stops the run with CBLT-E406:
+    its suites would otherwise run on a copy without that character.
+    programs: the paths of the programs under test; compiled: the sources
+    the build compiles, before instrument_sources."""
+    built = {os.path.realpath(src) for src in compiled}
+    for path in programs:
+        if os.path.realpath(path) in built:
+            continue
+        found = unknown_indicators(path, copy_dirs_of(cfg), sql_stub=exec_sql == "mock")
+        if found:
+            raise CobaltoError("E406", program=path, detail=(
+                f"{inprog.unknown_indicator_text(found)}; the in-program copy does not keep column 7 of the "
+                f"lines it rewrites, and the build does not compile the original program (it is not in "
+                f"\"sources\", or CBLT-W309 left it out)"))
 
 
 def without_exec_sql(sources):
@@ -247,6 +271,7 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
     gen = Generated()
     sources_rc = None                   # computed for the first external suite
     externals = {}
+    programs = []                       # the programs under test of the in-program suites
     for f in expand(cfg["tests"]):
         if not f.lower().endswith(".cblt"):
             gen.legacy_files.append(f)
@@ -254,7 +279,9 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
         try:
             s = parse_dsl(f)
             if s.program:
-                w = gen_inprogram(s, cfg, coverage, gen, exec_sql)
+                w, prog_path = gen_inprogram(s, cfg, coverage, gen, exec_sql)
+                if prog_path not in programs:
+                    programs.append(prog_path)
             else:
                 if sources_rc is None:
                     sources_rc = sources_use_return_code(expand(cfg["sources"]))
@@ -298,6 +325,7 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
             # every suite asked for may end up left out: the driver then
             # runs none, and the run reports each of them as an error
             leave_out_callers(gen, externals, left)
+    check_unknown_indicators(programs, gen.sources, cfg, exec_sql)
     if coverage:
         gen.sources = instrument_sources(cfg, gen.sources, gen)
     gen.driver = os.path.join(build, "CBLTDRV.cbl")
