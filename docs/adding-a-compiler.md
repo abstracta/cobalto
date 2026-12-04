@@ -10,7 +10,7 @@ Before starting, read ["Profiles"](reference.md#profiles) in the reference for t
 
 A compiler is listed as verified when the example project has been compiled and run with it, and the results match the reference or the differences are explained. Passing the syntax check of GnuCOBOL's dialects is not verification: it is the approximation Cobalto uses while nobody has run the real compiler.
 
-The reference is in ["Example programs"](reference.md#example-programs): 105 test cases, 415 asserts, 2 intentional failures, 6 skipped, 0 errors. A compiler with different arithmetic or binary field rules can legitimately fail more cases. GnuCOBOL's own IBM and Micro Focus dialects do, and the reference says which cases and why. What matters is that every difference is understood.
+The reference is in ["Example programs"](reference.md#example-programs): 111 test cases, 438 asserts, 2 intentional failures, 6 skipped, 0 errors. A compiler with different arithmetic or binary field rules can legitimately fail more cases. GnuCOBOL's own IBM and Micro Focus dialects do, and the reference says which cases and why. What matters is that every difference is understood.
 
 ## 1. Compile the core alone
 
@@ -20,7 +20,7 @@ If it does not compile cleanly, stop here and [open an issue](../CONTRIBUTING.md
 
 Things that have needed attention on real compilers so far:
 
-- **Source format.** The core is fixed format, with the sequence area in columns 1 to 6. A compiler that expects another layout needs the profile to convert it (`source_format`, `pad80`).
+- **Source format.** The core is fixed format, with the sequence area in columns 1 to 6 left blank and every comment written as `*>` in column 7, so it also reads as free format. A compiler that expects another layout needs the profile to convert it (`source_format`, `pad80`).
 - **Copybook name and extension.** `COPY CBLTCTX` has to find the copybook. Some compilers want a given extension (`copybook_ext`) or uppercase names (`upper_names`).
 - **One program per file.** `CBLTLIB.cbl` holds several programs, each closed with `END PROGRAM`. A compiler that takes one program per file needs `split_lib`.
 

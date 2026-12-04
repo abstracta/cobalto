@@ -98,7 +98,7 @@ Each of these would have made the core shorter, and each ties it to a family of 
 | Intrinsics that name the current module or its caller | Compiler extension | The driver knows the name of each suite and passes it |
 | `PIC X ANY LENGTH` | COBOL 2002 | Fixed buffers filled with `MOVE` |
 | Runtime error and exit procedures | Runtime-specific | The CLI detects an abort from the unfinished results file (section 4) |
-| Free format and `*>` comments | COBOL 2002 | Fixed format, `*` in column 7 |
+| Free format, and `*>` comments after code | COBOL 2002 | Fixed format. A comment is a whole line with `*>` in column 7: a comment line in COBOL 85, and a comment in free format too, so the core can be copied into a free-format program |
 | `RETURN-CODE` | Not in the 85 standard | The CLI decides the exit code |
 | `LINE SEQUENTIAL` hard-coded | Extension | The file organization is a field of the profile |
 | `EXTERNAL` data | Linker-dependent | The context passed by `USING` |

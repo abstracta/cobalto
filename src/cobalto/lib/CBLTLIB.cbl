@@ -1,15 +1,19 @@
-      *================================================================
-      * Cobalto (CBLT) - Assert library. COBOL 85, fixed format.
-      * Programs: CBLTINI CBLTREC CBLTCAS CBLTEQ CBLTNE CBLTEQN CBLTCT
-      *            CBLTGT CBLTLT CBLTBT CBLTCOV
-      * Use from a test:
-      *     MOVE "expected" TO CBLT-EXP
-      *     MOVE WS-FIELD   TO CBLT-ACT
-      *     CALL "CBLTEQ" USING CBLT-CTX
-      *================================================================
+      *>===============================================================
+      *> Cobalto (CBLT) - Assert library. COBOL 85, fixed format.
+      *> Every comment starts with *> in column 7: a comment line in
+      *> fixed format and a comment in free format. That keeps this
+      *> source valid in both formats, and CBLTCTX too, which is copied
+      *> into programs that can be in either format.
+      *> Programs: CBLTINI CBLTREC CBLTCAS CBLTEQ CBLTNE CBLTEQN CBLTCT
+      *>            CBLTGT CBLTLT CBLTBT CBLTCOV
+      *> Use from a test:
+      *>     MOVE "expected" TO CBLT-EXP
+      *>     MOVE WS-FIELD   TO CBLT-ACT
+      *>     CALL "CBLTEQ" USING CBLT-CTX
+      *>===============================================================
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTINI.
-      * Initializes the context for a test.
+      *> Initializes the context for a test.
        DATA DIVISION.
        LINKAGE SECTION.
        01  CBLT-CTX.
@@ -27,10 +31,10 @@
 
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTREC.
-      * Records the result of an assert in the log of the context.
-      * Control characters (binary bytes of an uninitialized field)
-      * are replaced by "?" so that the results file stays plain
-      * text.
+      *> Records the result of an assert in the log of the context.
+      *> Control characters (binary bytes of an uninitialized field)
+      *> are replaced by "?" so that the results file stays plain
+      *> text.
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01  WS-I                      PIC 9(3).
@@ -73,8 +77,8 @@
 
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTEQ.
-      * Assert: CBLT-EXP = CBLT-ACT (alphanumeric; trailing spaces are
-      * ignored by the COBOL comparison rule).
+      *> Assert: CBLT-EXP = CBLT-ACT (alphanumeric; trailing spaces are
+      *> ignored by the COBOL comparison rule).
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01  WS-STATUS                 PIC X.
@@ -100,7 +104,7 @@
 
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTNE.
-      * Assert: CBLT-EXP NOT = CBLT-ACT.
+      *> Assert: CBLT-EXP NOT = CBLT-ACT.
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01  WS-STATUS                 PIC X.
@@ -126,8 +130,8 @@
 
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTEQN.
-      * Numeric assert: CBLT-EXP-NUM = CBLT-ACT-NUM.
-      * Compares the value, not the storage (COMP-3, binary, display).
+      *> Numeric assert: CBLT-EXP-NUM = CBLT-ACT-NUM.
+      *> Compares the value, not the storage (COMP-3, binary, display).
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01  WS-STATUS                 PIC X.
@@ -156,7 +160,7 @@
 
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTCT.
-      * Assert: CBLT-ACT contains CBLT-EXP (without trailing spaces).
+      *> Assert: CBLT-ACT contains CBLT-EXP (without trailing spaces).
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01  WS-STATUS                 PIC X.
@@ -199,8 +203,8 @@
 
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTCAS.
-      * Marks the start of a test case (L-STAT "C") or of an ignored
-      * one (L-STAT "I") in the log. It does not count as an assert.
+      *> Marks the start of a test case (L-STAT "C") or of an ignored
+      *> one (L-STAT "I") in the log. It does not count as an assert.
        DATA DIVISION.
        LINKAGE SECTION.
        01  CBLT-CTX.
@@ -224,7 +228,7 @@
 
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTGT.
-      * Numeric assert: CBLT-ACT-NUM > CBLT-EXP-NUM.
+      *> Numeric assert: CBLT-ACT-NUM > CBLT-EXP-NUM.
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01  WS-STATUS                 PIC X.
@@ -253,7 +257,7 @@
 
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTLT.
-      * Numeric assert: CBLT-ACT-NUM < CBLT-EXP-NUM.
+      *> Numeric assert: CBLT-ACT-NUM < CBLT-EXP-NUM.
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01  WS-STATUS                 PIC X.
@@ -282,7 +286,7 @@
 
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTBT.
-      * Numeric assert: CBLT-EXP-NUM <= CBLT-ACT-NUM <= CBLT-EXP-NUM2.
+      *> Numeric assert: CBLT-EXP-NUM <= CBLT-ACT-NUM <= CBLT-EXP-NUM2.
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01  WS-STATUS                 PIC X.
@@ -316,14 +320,14 @@
 
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CBLTCOV.
-      * Portable coverage: accumulates the counters of the programs
-      * instrumented by the CLI and hands them to the driver.
-      * Op "F" (flush): the instrumented program sends its name, the
-      *   number of counters and its table; they are added here and the
-      *   table of the program goes back to zero.
-      * Op "R" (read): the driver asks for the next non-zero counter;
-      *   it returns L-OP "C" with name, index and count in L-NAME,
-      *   L-N and L-TAB(1), or L-OP "E" when there are none left.
+      *> Portable coverage: accumulates the counters of the programs
+      *> instrumented by the CLI and hands them to the driver.
+      *> Op "F" (flush): the instrumented program sends its name, the
+      *>   number of counters and its table; they are added here and the
+      *>   table of the program goes back to zero.
+      *> Op "R" (read): the driver asks for the next non-zero counter;
+      *>   it returns L-OP "C" with name, index and count in L-NAME,
+      *>   L-N and L-TAB(1), or L-OP "E" when there are none left.
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01  WS-PROG-COUNT             PIC 9(3) VALUE 0.

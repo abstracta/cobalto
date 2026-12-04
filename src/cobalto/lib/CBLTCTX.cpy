@@ -1,9 +1,10 @@
-      *----------------------------------------------------------------
-      * Cobalto (CBLT) - Context shared by the driver, the tests and the
-      * asserts. Standard COBOL 85. The COPY user declares the 01:
-      *     01  CBLT-CTX.
-      *         COPY CBLTCTX.
-      *----------------------------------------------------------------
+      *>---------------------------------------------------------------
+      *> Cobalto (CBLT) - Context shared by the driver, the tests and
+      *> the asserts. Standard COBOL 85, valid in fixed and free format
+      *> (see CBLTLIB.cbl). The COPY user declares the 01:
+      *>     01  CBLT-CTX.
+      *>         COPY CBLTCTX.
+      *>---------------------------------------------------------------
            05  CBLT-TEST-NAME        PIC X(30).
            05  CBLT-ASSERT-COUNT     PIC 9(5).
            05  CBLT-FAIL-COUNT       PIC 9(5).

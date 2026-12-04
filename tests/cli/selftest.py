@@ -356,6 +356,49 @@ def ok_cov(p):
     assert list(doc["programs"]) == ["CALC"] and doc["programs"]["CALC"]["units"], list(doc["programs"])
 
 
+FREE_PROGRAM = """\
+       >>SOURCE FORMAT IS FREE
+*> Synthetic program in free format.
+IDENTIFICATION DIVISION.
+PROGRAM-ID. FREEPRG.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01  WS-TOTAL                  PIC 9(5).
+PROCEDURE DIVISION.
+MAIN-PARA.
+    PERFORM ADD-TWO *> an inline comment
+    STOP RUN.
+ADD-TWO.
+    ADD 2 TO WS-TOTAL.
+"""
+
+SUITE_FREE = """\
+       TESTSUITE TSTFREE 'A program in free format'
+       PROGRAM FREEPRG
+
+       TESTCASE 'the whole flow'
+           MOVE ZERO TO WS-TOTAL
+           RUN
+           EXPECT WS-TOTAL TO BE NUMERIC 2
+
+       TESTCASE 'a mocked paragraph'
+           MOCK PARAGRAPH ADD-TWO
+               MOVE 7 TO WS-TOTAL
+           END-MOCK
+           RUN
+           EXPECT WS-TOTAL TO BE NUMERIC 7
+"""
+
+
+@scenario("OK-FREE", "in-program suite on a free-format program, with coverage: the copy keeps the free format",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 2  Asserts: 2  Failures: 0  Skipped: 0  Errors: 0", "PASS  a mocked paragraph",
+                  "src/FREEPRG.cbl  (FREEPRG)"))
+def ok_free(p):
+    p.write("src/FREEPRG.cbl", FREE_PROGRAM)
+    p.write("tests/FREEPRG.cblt", SUITE_FREE)
+
+
 @scenario("FAIL", "an EXPECT that fails: FAIL with expected and actual, exit 1", rc=1,
           expect=("FAIL  two plus three is five", "expected [6", "actual [5", "Failures: 1"))
 def fail_case(p):
