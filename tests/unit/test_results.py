@@ -555,6 +555,49 @@ class DecodeLinesTest(unittest.TestCase):
         self.assertEqual(results.decode_lines(data), "CBLT-C|señal\nMUÑOZ\n")
 
 
+class DecodeOutputTest(unittest.TestCase):
+    """What a command wrote, as bytes: the run step of a program saved in
+    Latin-1, or a remote host that ends its lines with CRLF."""
+
+    def test_each_line_is_utf8_or_latin1_on_its_own(self):
+        data = "CBLT-C|señal\n".encode("utf-8") + "MUÑOZ\n".encode("latin-1")
+        self.assertEqual(results.decode_output(data), "CBLT-C|señal\nMUÑOZ\n")
+
+    def test_crlf_and_a_lone_cr_end_a_line_as_universal_newlines_do(self):
+        data = b"CBLT-C|case\r\n" + "MUÑOZ\r\n".encode("latin-1") + b"first\rsecond\r"
+        self.assertEqual(results.decode_output(data), "CBLT-C|case\nMUÑOZ\nfirst\nsecond\n")
+
+    def test_a_latin1_line_that_ends_in_crlf_is_still_latin1(self):
+        # the "\r" goes before the line is decoded, so it cannot make the
+        # line valid or invalid UTF-8
+        self.assertEqual(results.decode_output("AÑO\r\n".encode("latin-1")), "AÑO\n")
+
+    def test_no_bytes_no_text(self):
+        self.assertEqual(results.decode_output(b""), "")
+
+
+class OutputLinesTest(unittest.TestCase):
+    def test_a_final_newline_ends_the_last_line(self):
+        self.assertEqual(results.output_lines("a\nb\n"), ["a", "b"])
+        self.assertEqual(results.output_lines("a\nb"), ["a", "b"])
+
+    def test_empty_lines_are_kept(self):
+        self.assertEqual(results.output_lines("a\n\nb\n\n"), ["a", "", "b", ""])
+
+    def test_no_text_no_lines(self):
+        self.assertEqual(results.output_lines(""), [])
+
+    def test_a_byte_85_of_a_latin1_line_does_not_end_it(self):
+        # the byte 85 ("…" in Windows-1252) decodes as Latin-1 to "\x85",
+        # which str.splitlines() takes for a line break
+        text = results.decode_output(b"wait\x85 done\n")
+        self.assertEqual(results.output_lines(text), ["wait\x85 done"])
+
+    def test_split_output_keeps_such_a_line_whole(self):
+        text = results.decode_output(b"CBLT-T|TSTX\nCBLT-C|case\nwait\x85 done\n")
+        self.assertEqual(results.split_output(text)[("TSTX", "case")], ["wait\x85 done"])
+
+
 class ReasonTextTest(unittest.TestCase):
     def test_reason_with_a_line(self):
         self.assertEqual(results.reason_text({"construct": "PERFORM 2100-CALC", "line": 12}),

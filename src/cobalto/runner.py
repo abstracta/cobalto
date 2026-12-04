@@ -5,19 +5,21 @@ import subprocess
 import sys
 
 from .messages import CobaltoError, compile_error_line
-from .results import split_output
+from .results import decode_output, output_lines, split_output
 
 def sh(cmd, label, verbose, capture=False, merge=False):
     """Runs a command of the profile. With merge, standard error goes into
     standard output: one stream, as a terminal shows it, for a step whose
     output is read whole whichever stream it was written to (the compile
-    step: a compiler may report on either)."""
+    step: a compiler may report on either). Each stream is read as bytes
+    and decoded line by line (decode_output): a program saved in Latin-1
+    displays its own bytes, which are not UTF-8."""
     if verbose:
         print(f"[{label}] {cmd}")
     r = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT if merge else subprocess.PIPE, text=True, errors="replace")
-    if merge:
-        r.stderr = ""
+                       stderr=subprocess.STDOUT if merge else subprocess.PIPE)
+    r.stdout = decode_output(r.stdout)
+    r.stderr = "" if merge else decode_output(r.stderr)
     if verbose or not capture:
         # the output of the "run" step is split by test case later on;
         # the output of the other steps is shown as is with -v
@@ -82,7 +84,7 @@ def run_local(prof, a, fmt, linemaps):
     r = sh(prof["run"].format(**fmt), "run", a.verbose, capture=True)
     outputs = split_output(r.stdout)
     if r.stderr.strip():
-        outputs[("__stderr__", None)] = r.stderr.splitlines()
+        outputs[("__stderr__", None)] = output_lines(r.stderr)
     if "post" in prof:
         sh(prof["post"].format(**fmt), "post", a.verbose)
     return results_path, outputs, r.returncode

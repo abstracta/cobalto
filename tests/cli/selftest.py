@@ -643,6 +643,65 @@ def encoding_latin1(p):
     assert '25 WS-NAME(1:1) = "Ç" true' in missed, missed
 
 
+# A program saved in Latin-1: "Ñ" is the byte D1, which is not UTF-8. The
+# external suite calls the program as it is (no copy), so the D1 reaches
+# the output of the run; its own check is ASCII only, since a literal in a
+# suite holds UTF-8 bytes.
+LATIN1_NAME = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. LATNAME.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LN-NAME                   PIC X(10).
+       01  LN-STATUS                 PIC X(2).
+       PROCEDURE DIVISION USING LN-NAME LN-STATUS.
+       0000-MAIN.
+           MOVE "MUÑOZ" TO LN-NAME
+           DISPLAY "name: " LN-NAME
+           DISPLAY "warning: AÑO" UPON SYSERR
+           MOVE "OK" TO LN-STATUS
+           GOBACK.
+"""
+
+LATIN1_SUITE = """\
+       TESTSUITE TSTLATIN 'A program saved in Latin-1'
+
+       WORKING-STORAGE SECTION.
+       01  WS-NAME                   PIC X(10).
+       01  WS-STATUS                 PIC X(2).
+
+       TESTCASE 'the name it displays'
+           CALL "LATNAME" USING WS-NAME WS-STATUS
+           EXPECT WS-STATUS TO BE 'OK'
+"""
+
+
+@scenario("ENCODING-OUTPUT", "the output of a program saved in Latin-1: the console, results.json and "
+                             "junit.xml show what it displays as its Latin-1 characters, with no U+FFFD",
+          args=("test", "-v"), rc=0,
+          expect=("PASS  the name it displays", "> name: MUÑOZ", "> warning: AÑO",
+                  "Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("\ufffd", "CBLT-E", "CBLT-W"))
+def encoding_output(p):
+    """The run step reads the bytes of the program's output and decodes
+    each line on its own: as UTF-8 when it is valid UTF-8, as Latin-1
+    otherwise. Its standard error too."""
+    path = p.write("src/LATNAME.cbl", LATIN1_NAME, encoding="latin-1")
+    with open(path, "rb") as fh:
+        assert b"MU\xd1OZ" in fh.read()
+    p.write("tests/LATIN.cblt", LATIN1_SUITE)
+    r = subprocess.run([*CLI, "test"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    with open(os.path.join(p.root, "build", "results.json"), encoding="utf-8") as fh:
+        run = json.load(fh)
+    case = run["suites"][0]["cases"][0]
+    assert [x.rstrip() for x in case["output"]] == ["name: MUÑOZ"], case["output"]
+    assert run["stderr"] == ["warning: AÑO"], run["stderr"]
+    with open(os.path.join(p.root, "build", "junit.xml"), encoding="utf-8") as fh:
+        junit = fh.read()
+    assert "name: MUÑOZ" in junit and "\ufffd" not in junit, junit
+
+
 # --- structured output: --json, results.json, --version ---------------------
 @scenario("JSON", "test --json: the run model on standard output, equal to build/results.json",
           args=("test", "--json"), rc=1,

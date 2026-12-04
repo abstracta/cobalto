@@ -60,6 +60,25 @@ def decode_lines(data):
     return "\n".join(decode_bytes(line) for line in data.split(b"\n"))
 
 
+def decode_output(data):
+    """Text of what a command wrote to a stream, from its bytes: the line
+    ends read as universal newlines read them ("\\r\\n" and a lone "\\r"
+    end a line, as a remote host may send them), then each line guessed on
+    its own (decode_lines)."""
+    return decode_lines(data.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
+
+
+def output_lines(text):
+    """The lines of decode_output's text, split at "\\n" only: splitlines()
+    would also split at "\\x85", what the byte 85 of a line decoded as
+    Latin-1 becomes ("…" in Windows-1252). A final "\\n" ends the last
+    line instead of starting an empty one."""
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def decode_field(raw):
     """Text of a field of a record, from raw as read_records leaves it (one
     character per byte): UTF-8 when its bytes are valid UTF-8, Latin-1
@@ -139,7 +158,7 @@ def split_output(stdout):
     """Splits the executable's output by suite and by test case, using the
     CBLT-T| and CBLT-C| markers that the COBOL code writes with DISPLAY."""
     out, suite, case = {}, None, None
-    for line in stdout.splitlines():
+    for line in output_lines(stdout):
         if line.startswith("CBLT-T|"):
             suite, case = line[7:].strip(), None
             out.setdefault((suite, None), [])

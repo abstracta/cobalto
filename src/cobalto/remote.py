@@ -12,7 +12,7 @@ from .messages import SCHEMA, VERSION, CobaltoError, msg
 from .model import Generated, SuiteRef
 from .pad80 import Pad80Error, pad80_text
 from .reports import write_json
-from .results import split_output
+from .results import output_lines, split_output
 from .runner import sh
 
 END_PROGRAM = re.compile(r"^\s{7}END PROGRAM\s+([A-Za-z0-9-]+)\s*\.", re.I)
@@ -163,10 +163,10 @@ def run_remote(cfg, prof, pname, a, fmt, gen):
     if run_ok not in r.stdout:
         rc = rc or 1
     markers = (build_ok, run_ok, "CBLT-BUILD-FAILED", "CBLT-RUN-FAILED")
-    stdout = "\n".join(l for l in r.stdout.splitlines() if l.strip() not in markers)
+    stdout = "\n".join(l for l in output_lines(r.stdout) if l.strip() not in markers)
     outputs = split_output(stdout)
     if r.stderr.strip():
-        outputs[("__stderr__", None)] = r.stderr.splitlines()
+        outputs[("__stderr__", None)] = output_lines(r.stderr)
     if os.path.exists(results_local):
         os.remove(results_local)
     r = sh(prof["fetch"].format(**rfmt), "fetch", a.verbose, capture=True)
@@ -215,7 +215,7 @@ def clean_screen(text):
     they are not attributed to the last test case."""
     markers = ("CBLT-BUILD-OK", "CBLT-RUN-OK", "CBLT-BUILD-FAILED", "CBLT-RUN-FAILED")
     keep = []
-    for line in text.replace("\r", "").splitlines():
+    for line in output_lines(text.replace("\r", "")):
         if SCREEN_NOISE.match(line) or line.strip() in markers:
             continue
         keep.append(line)
