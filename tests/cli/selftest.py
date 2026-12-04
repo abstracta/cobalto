@@ -286,6 +286,10 @@ class Project:
             fh.write(text)
         return path
 
+    def read_bytes(self, rel):
+        with open(os.path.join(self.root, rel), "rb") as fh:
+            return fh.read()
+
     def config(self, mutate):
         path = os.path.join(self.root, "cblt.json")
         cfg = json.load(open(path, encoding="utf-8"))
@@ -508,7 +512,6 @@ def encoding(p):
         failure.get("message")
 
 
-
 def to_column_72(code):
     """code padded with spaces up to column 72, counted in bytes as the
     compiler counts columns: a character outside ASCII takes two or more."""
@@ -551,6 +554,93 @@ IDAREA_SUITE = """\
 def columns_bytes(p):
     p.write("src/IDAREA.cbl", IDAREA)
     p.write("tests/IDAREA.cblt", IDAREA_SUITE)
+
+
+# A program saved in Latin-1: the Ñ is the byte D1. Its suites expect only
+# ASCII, and pass only if the copies keep that byte: read as the replacement
+# character, the Ñ takes 3 bytes, WS-NAME holds "MU" and 3 bytes, and the
+# WHEN compares 1 byte with 3.
+LATNAME = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. LATNAME.
+      * Programa guardado en Latin-1: año, señal.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-NAME                   PIC X(5).
+       01  WS-KIND                   PIC X(3).
+       LINKAGE SECTION.
+       01  LN-NAME                   PIC X(5).
+       01  LN-KIND                   PIC X(3).
+       PROCEDURE DIVISION USING LN-NAME LN-KIND.
+       0000-MAIN.
+           PERFORM 1000-SET
+           MOVE WS-NAME TO LN-NAME
+           MOVE WS-KIND TO LN-KIND
+           GOBACK.
+       1000-SET.
+           MOVE "MUÑOZ" TO WS-NAME
+           EVALUATE WS-NAME(3:1)
+               WHEN "Ñ"
+                   MOVE "ENE" TO WS-KIND
+               WHEN OTHER
+                   MOVE "OTR" TO WS-KIND
+           END-EVALUATE
+           IF WS-KIND = "ENE" OR WS-NAME(1:1) = "Ç"
+               CONTINUE
+           END-IF.
+       END PROGRAM LATNAME.
+"""
+LAT_SUITE_IN = """\
+       TESTSUITE TSTLATI 'Latin-1 program, in-program'
+       PROGRAM LATNAME
+
+       TESTCASE 'the in-program copy keeps the byte of the Ñ'
+           PERFORM 1000-SET
+           EXPECT WS-KIND TO BE 'ENE'
+           EXPECT WS-NAME(4:2) TO BE 'OZ'
+"""
+LAT_SUITE_EXT = """\
+       TESTSUITE TSTLATX 'Latin-1 program, through its interface'
+       WORKING-STORAGE
+       01  T-NAME                    PIC X(5).
+       01  T-KIND                    PIC X(3).
+
+       TESTCASE 'the instrumented copy keeps the byte of the Ñ'
+           CALL "LATNAME" USING T-NAME T-KIND
+           EXPECT T-KIND TO BE 'ENE'
+           EXPECT T-NAME(4:2) TO BE 'OZ'
+"""
+
+
+@scenario("ENCODING-LATIN1", "a program saved in Latin-1: its in-program copy and its instrumented copy hold "
+                             "its bytes, and the coverage report shows its characters",
+          args=("test", "--coverage", "-v"), rc=0,
+          expect=("PASS  the in-program copy keeps the byte of the Ñ",
+                  "PASS  the instrumented copy keeps the byte of the Ñ",
+                  "Cases: 2  Asserts: 4  Failures: 0  Skipped: 0  Errors: 0",
+                  'branches not executed: 22 WHEN OTHER', '25 WS-NAME(1:1) = "Ç" true'),
+          absent=("\ufffd", "CBLT-E", "CBLT-W", "Traceback"))
+def encoding_latin1(p):
+    """The copies are written with the bytes of the program, not with U+FFFD
+    (EF BF BD) where a byte is not UTF-8; map.json and results.json carry
+    the labels of the branches as UTF-8 text."""
+    p.write("src/LATNAME.cbl", LATNAME, encoding="latin-1")
+    p.write("tests/LATI.cblt", LAT_SUITE_IN)
+    p.write("tests/LATX.cblt", LAT_SUITE_EXT)
+    r = subprocess.run([*CLI, "test", "--coverage"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for copy in ("build/TSTLATI.cbl", "build/cov/LATNAME.cbl"):
+        data = p.read_bytes(copy)
+        assert b'           MOVE "MU\xd1OZ" TO WS-NAME\n' in data, copy
+        assert b'               WHEN "\xd1"\n' in data, copy
+        assert b"\xef\xbf\xbd" not in data, copy
+    with open(os.path.join(p.root, "build", "cov", "map.json"), encoding="utf-8") as fh:
+        labels = [b["label"] for b in json.load(fh)["programs"]["LATNAME"]["branches"]]
+    assert 'WHEN "Ñ"' in labels, labels
+    with open(os.path.join(p.root, "build", "results.json"), encoding="utf-8") as fh:
+        rows = json.load(fh)["coverage"][0]["rows"]
+    missed = [b for row in rows for b in row["missed_branches"]]
+    assert '25 WS-NAME(1:1) = "Ç" true' in missed, missed
 
 
 # A program saved in Latin-1: "Ñ" is the byte D1, which is not UTF-8. The

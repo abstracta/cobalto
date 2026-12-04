@@ -11,10 +11,12 @@ from . import coverage as covmod
 from . import inprog
 from . import suggest as sugg
 from .build import expand, generate, list_suites, resolve_program
+from .cobolgen import shown
 from .config import DEFAULTS, copy_dirs_of, load_config, profile_of, template_fields
 from .debuginfo import LAUNCH_NAME, format_vars_map, write_launch_json, write_layout
 from .dsl import DslError, parse_dsl
-from .messages import MESSAGES, SCHEMA, VERSION, CobaltoError, emit_json, msg, muted_warnings, warn
+from .messages import (MESSAGES, SCHEMA, VERSION, CobaltoError, emit_json, msg, muted_warnings, text_of,
+                       warn)
 from .remote import MANIFEST, clean_screen, read_manifest, run_remote
 from .reports import (render_console, report_coverage, write_json, write_junit,
                      write_sonar_tests)
@@ -269,7 +271,7 @@ def cmd_suggest(a):
     except cobparse.ParseError as e:
         raise CobaltoError("E404", detail=str(e))
     prog_name = prog.program_id
-    source = "".join(ln.text + "\n" for ln in prog.lines)
+    source = "".join(shown(ln.text) + "\n" for ln in prog.lines)
     summary = cobparse.summary(prog)
     mode = sugg.suggest_mode(prog)
     suite_id = (prog_name.replace("-", "") + "AI")[:30]
@@ -471,7 +473,7 @@ def cmd_parse(a):
             print(cobparse.summary(prog))
         except (cobparse.ParseError, OSError) as e:
             warn("E404", detail=str(e))
-            errors.append({"file": f, "code": "CBLT-E404", "message": MESSAGES["E404"].format(detail=str(e))})
+            errors.append({"file": f, "code": "CBLT-E404", "message": text_of("E404", detail=str(e))})
             rc = 2
     emit_json({"programs": programs, "errors": errors})
     return rc

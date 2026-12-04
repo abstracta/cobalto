@@ -34,6 +34,7 @@ import time
 from xml.sax.saxutils import escape
 
 from . import condcov
+from .cobolgen import shown
 from .cobparse import VERBS
 from .messages import SCHEMA, VERSION
 
@@ -182,7 +183,8 @@ class Plan:
                 self._branches_phrases(u, st, unit_at)
 
     def _add(self, u, label, line, idx=None, implicit=False, kind=None):
-        self.branches.append(Branch(u.idx, kind or u.verb, label, line, u.file, u.para, idx, implicit))
+        # a label quotes the source, and only the console and the reports read it
+        self.branches.append(Branch(u.idx, kind or u.verb, shown(label), line, u.file, u.para, idx, implicit))
 
     def _add_cond(self, u, ops, line):
         """True / false outcomes of each operand of a compound condition."""

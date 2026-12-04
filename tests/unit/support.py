@@ -106,6 +106,20 @@ class TempDirTestCase(unittest.TestCase):
             fh.write(text)
         return path
 
+    def write_bytes(self, name, data):
+        """Writes the bytes data to name (relative to the temporary folder),
+        for a source saved in a code page other than UTF-8, and returns the
+        path."""
+        path = os.path.join(self.tmp, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    def read_bytes(self, name):
+        with open(os.path.join(self.tmp, name), "rb") as fh:
+            return fh.read()
+
     def write_cobol(self, text, name="PROG.cbl"):
         """Writes a block (see fixed) as a fixed-format source and returns
         (path, source text), the text being what line_of searches."""

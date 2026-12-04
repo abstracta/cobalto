@@ -5,6 +5,7 @@ import re
 
 from . import coverage as covmod
 from . import inprog
+from .cobolgen import open_source
 from .cobparse import Line, classify, detect_format, fixed_code, has_exec_sql, tokenize
 from .config import EXEC_SQL_MODES, copy_dirs_of
 from .driver import driver_source
@@ -37,7 +38,7 @@ def sources_use_return_code(files):
     suite cannot tell which of the programs its CALLs reach, so if one
     does, every external suite keeps RETURN-CODE (dsl.gen_suite)."""
     for f in files:
-        with open(f, encoding="utf-8", errors="replace") as fh:
+        with open_source(f) as fh:
             lines = fh.read().splitlines()
         fixed = detect_format(lines) == "fixed"
         code = []
@@ -60,7 +61,7 @@ def discover_legacy(files, prefix):
     """[(PROGRAM-ID, file, line)] of the hand-written test programs in files."""
     found = []
     for f in files:
-        with open(f, encoding="utf-8", errors="replace") as fh:
+        with open_source(f) as fh:
             text = fh.read()
         for m in PROGRAM_ID.finditer(text):
             if m.group(1).upper().startswith(prefix.upper()):
@@ -108,7 +109,7 @@ def resolve_program(spec, cfg, suite_file):
     for f in expand(cfg["sources"]):
         if os.path.splitext(os.path.basename(f))[0].upper() == name:
             return f
-        with open(f, encoding="utf-8", errors="replace") as fh:
+        with open_source(f) as fh:
             if any(m.group(1).upper() == name for m in PROGRAM_ID.finditer(fh.read())):
                 return f
     raise CobaltoError("E400", name=name, file=suite_file, patterns=cfg["sources"])
@@ -141,7 +142,7 @@ def without_exec_sql(sources):
 def program_names(path):
     """The names a CALL can reach a source by, in uppercase: its PROGRAM-IDs
     and its file name without the extension."""
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    with open_source(path) as fh:
         names = {m.group(1).upper() for m in PROGRAM_ID.finditer(fh.read())}
     names.add(os.path.splitext(os.path.basename(path))[0].upper())
     return names
@@ -224,7 +225,7 @@ def instrument_sources(cfg, sources, gen):
             out.append(src)
             continue
         dst = os.path.join(cov_dir, os.path.basename(src))
-        with open(dst, "w", encoding="utf-8") as fh:
+        with open_source(dst, "w") as fh:
             fh.write(w.text())
         gen.linemaps[os.path.normpath(dst)] = w.origin
         gen.cov_map.setdefault(plan.name, plan.to_json(src))
@@ -265,7 +266,7 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
         for c in s.cases:
             gen.case_kinds[(s.id, c.name)] = (c.kind, c.reasons)
         out = os.path.join(build, f"{s.id}.cbl")
-        with open(out, "w", encoding="utf-8") as fh:
+        with open_source(out, "w") as fh:
             fh.write(w.text())
         gen.linemaps[os.path.normpath(out)] = w.origin
         gen.gen_files.append(out)
@@ -299,6 +300,6 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
     if coverage:
         gen.sources = instrument_sources(cfg, gen.sources, gen)
     gen.driver = os.path.join(build, "CBLTDRV.cbl")
-    with open(gen.driver, "w", encoding="utf-8") as fh:
+    with open_source(gen.driver, "w") as fh:
         fh.write(driver_source([s.id for s in gen.suites], prof["results_path"], prof["results_org"], coverage))
     return gen
