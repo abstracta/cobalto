@@ -235,6 +235,32 @@ Cobalto classifies each test case and reports the kind in the console, in JUnit 
 - A mocked indexed `READ` behaves like a sequential one. `SORT` input and output procedures (`RETURN`, `RELEASE`) are not mockable. A `SORT` or `MERGE` with `USING` or `GIVING` opens the real files itself, so a `MOCK FILE` on them does not apply; the copy warns (`CBLT-W312`) instead of letting a test case pass on whatever is on disk.
 - With a precompiler, `MOCK SQL` leaves the original `EXEC SQL` in the copy, so the copy still goes through the site's precompiler. Without one, the original program is left out of the build (`CBLT-W309`) because no compiler would accept it, and only in-program suites can test it. An external suite that calls it by a literal name is left out of the run (`CBLT-W311`) before anything is compiled, instead of stopping the whole run with an error: leaving the program out exists so that one program does not take every other suite down, and an error that stops the run would do just that, one step earlier. The suite left out still counts as an error in every report, so the run fails and nothing reads it as a pass. A `CALL identifier` is only resolved at run time, so it still stops the run there. Whether a precompiler exists is a fact of the environment, so it is a field of the profile, like the compile command, and not a flag that every run would have to repeat.
 
+### 6.7 Where testing stops in a batch system
+
+In production, a batch program runs as one step of a job, the job as one node of a network that a scheduler runs, and the network often takes files from other platforms or sends files to them. Cobalto tests the program and stops at its edge.
+
+What a suite reaches:
+
+- A program called through its interface, from an external suite.
+- The paragraphs of a program, from an in-program suite, with its files, the programs it calls, its embedded SQL and the clock replaced per test case (6.3). From the release after 0.8.0, a program with `EXEC SQL` can be tested this way with no precompiler, and only this way, `COMMIT` and `ROLLBACK` paths included (6.6).
+- The whole flow of a program with `RUN`, looking only at what goes in and what comes out (6.4). From the release after 0.8.0, that includes the return code it hands to the job step, with `EXPECT RETURN-CODE`: the value at the first stop the test case reached, including the one given by `RETURNING` or `GIVING` and by `STOP RUN WITH ERROR STATUS`.
+
+What a suite does not reach:
+
+- The JCL itself: `DD` statements, conditions between steps, restart.
+- The job network and its scheduler: the order of the jobs, their dependencies, reruns.
+- File transfers such as FTP, and flows that cross platforms.
+
+A program inside such a flow can be tested on its own. The flow as a whole needs other tools.
+
+The line follows from the goal in section 1. A suite runs with the compiler a team already has, and keeps running when the program moves to another compiler or platform. The program is the part that is COBOL everywhere. JCL belongs to the IBM mainframe and to the environments that emulate it, a batch job on OpenVMS is a DCL procedure, a scheduler is a product with its own job definitions, and a transfer depends on the network between two machines. Testing them would tie a suite to one platform and one product, which is what the profile keeps out of the core. The return code and the files a program writes are where it meets its job, so that is where a suite checks it. Whether the job then does the right thing with them is a question for the tools of that platform.
+
+Within that line, three things are still open:
+
+- **A program tested as a job step**, with fixture files in, golden files out and its return code. Today a suite writes each input record as code in a `MOCK FILE`, and captures the records the program writes to check them with asserts of its own. The design is in [batch-step-tests.md](proposals/batch-step-tests.md) and the work in [#38](https://github.com/abstracta/cobalto/issues/38).
+- **The files of a `SORT` or `MERGE` with `USING` or `GIVING`** are real files, and the copy warns about a `MOCK FILE` on them (6.6). Making them mockable is [#50](https://github.com/abstracta/cobalto/issues/50).
+- **A stop in a paragraph reached with `PERFORM`.** The guard after a stop is per paragraph (6.4), so when a program stops in a paragraph it performed, such as an abend paragraph, the paragraph that called it goes on. After `RUN`, the fields and the `VERIFY` counts can show work that production never does. `RETURN-CODE` is the exception: it holds the value at the first stop. The rest is [#53](https://github.com/abstracta/cobalto/issues/53).
+
 ## 7. Portable coverage
 
 GnuCOBOL can report coverage through gcov, and Cobalto has a profile for that. Other compilers have their own tools or none. Portable coverage measures the same thing on any of them, by instrumenting the source before it is compiled. It reuses the parser and the rewriter of in-program mode.

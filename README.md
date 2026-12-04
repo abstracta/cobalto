@@ -78,6 +78,8 @@ A mock applies only to the test case that declares it. Every other test case run
 
 **A draft suite proposed by AI.** `cobalto suggest` asks a model for a suite for a program, compiles it, runs it with coverage and feeds back what failed or was left uncovered, in rounds. The result is a draft of characterization tests for a person to review, and everything sent to the provider is kept in `build/ai/`.
 
+**What it leaves to other tools.** In a batch system, Cobalto tests the programs, one at a time. The JCL itself (`DD` statements, conditions between steps, restart), the job network and its scheduler (the order of the jobs, their dependencies, reruns), file transfers such as FTP, and flows that cross platforms, are outside it: each program in such a flow can be tested on its own, and the flow as a whole needs other tools. At the edge of the program, from the release after 0.8.0, `EXPECT RETURN-CODE` checks the return code it hands to its job step. Still open: testing a program as a job step, with fixture files in and golden files out ([#38](https://github.com/abstracta/cobalto/issues/38)); mocking the files of a `SORT` or `MERGE` with `USING` or `GIVING` ([#50](https://github.com/abstracta/cobalto/issues/50)); and a stop in a paragraph reached with `PERFORM`, such as an abend paragraph, which does not stop the paragraph that called it ([#53](https://github.com/abstracta/cobalto/issues/53)). [Section 6.7 of the design](docs/design.md#67-where-testing-stops-in-a-batch-system) says where the line is drawn and why.
+
 ## Status
 
 What exists today, and how far each part has been verified:
