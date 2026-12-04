@@ -53,7 +53,7 @@ These are the constraints that keep Cobalto portable. Each one has a reason in t
 
 - **The CLI uses only the Python standard library**, and runs on Python 3.9. It has to work on a machine with nothing but Python.
 - **The COBOL core is standard COBOL 85 in fixed format.** `tests/dialects/` checks it, and everything Cobalto generates, against eight dialect configurations of GnuCOBOL. A change to the core also has to be verified again on every compiler listed as verified, which nobody can do alone, so open an issue to discuss it before writing it.
-- **Generated COBOL is plain COBOL 85**, in fixed format, with no line past column 72.
+- **Generated COBOL is plain COBOL 85**, in fixed format, with no line past column 72. In the core and in generated COBOL, a comment is a line with `*>` in column 7: a comment line in fixed format and a comment in free format, so both can go into the in-program copy of a free-format program.
 - **Every message has a code.** A new error or warning goes in the catalog in `src/cobalto/messages.py`, gets a scenario in `tests/cli/selftest.py`, and is listed in the reference.
 - **Outputs that other programs read are contracts**: the `--json` outputs, `results.json`, JUnit properties and the files in `build/`. Adding a field is fine. Changing or removing one means a new `schema` version.
 - **The documentation says only what has been verified**, with the version of the compiler and the platform. "Should work" is written as "not verified".

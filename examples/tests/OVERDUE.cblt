@@ -1,0 +1,117 @@
+      * In-program suite on OVERDUE, a program in free format. Only the
+      * program is in free format: the suite keeps the usual layout, and
+      * the copy that runs the cases keeps the format of the program.
+      * The receivables file, the report and the call to NOTIFY are
+      * mocked in BEFORE-EACH; a case may redefine them.
+       TESTSUITE TSTOVER 'Overdue reminders (free format, in-program)'
+       PROGRAM OVERDUE
+
+       WORKING-STORAGE SECTION.
+       01  T-LINES                   PIC 9(3).
+       01  T-REMINDERS.
+           05  T-REMINDER            PIC X(60) OCCURS 5 TIMES.
+
+       BEFORE-EACH
+           MOVE ZERO TO T-LINES WS-READ-COUNT WS-REMIND-COUNT
+                        WS-TOTAL-FEES
+           MOVE SPACES TO T-REMINDERS
+           MOVE "N" TO WS-EOF
+      * three invoices: 45, 10 and 31 days late
+           MOCK FILE RECV-FILE
+               ON READ
+                   EVALUATE CBLT-READ-COUNT
+                       WHEN 1
+                           MOVE "IN000101" TO RECV-INVOICE
+                           MOVE "RIVERA" TO RECV-CUSTOMER
+                           MOVE 1234.56 TO RECV-AMOUNT
+                           MOVE 45 TO RECV-DAYS-LATE
+                       WHEN 2
+                           MOVE "IN000102" TO RECV-INVOICE
+                           MOVE "SILVA" TO RECV-CUSTOMER
+                           MOVE 300 TO RECV-AMOUNT
+                           MOVE 10 TO RECV-DAYS-LATE
+                       WHEN 3
+                           MOVE "IN000103" TO RECV-INVOICE
+                           MOVE "TORRES" TO RECV-CUSTOMER
+                           MOVE 200 TO RECV-AMOUNT
+                           MOVE 31 TO RECV-DAYS-LATE
+                       WHEN OTHER
+                           SET CBLT-AT-END TO TRUE
+                   END-EVALUATE
+           END-MOCK
+           MOCK FILE REMIND-FILE
+               ON WRITE
+                   ADD 1 TO T-LINES
+                   IF T-LINES <= 5
+                       MOVE REMIND-REC TO T-REMINDER(T-LINES)
+                   END-IF
+           END-MOCK
+           MOCK CALL 'NOTIFY'
+               MOVE "00" TO WS-N-RESULT
+           END-MOCK
+       END-BEFORE
+
+       TESTCASE 'interface: receivables go in, reminders come out'
+           RUN
+           VERIFY STOP HAPPENED ONCE
+           EXPECT T-LINES TO BE NUMERIC 2
+           EXPECT T-REMINDER(1) TO CONTAIN 'IN000101 RIVERA'
+           EXPECT T-REMINDER(1) TO CONTAIN '18.52 REMINDER SENT'
+           EXPECT T-REMINDER(2) TO CONTAIN 'IN000103 TORRES'
+           EXPECT T-REMINDER(2) TO CONTAIN '10.00 REMINDER SENT'
+           VERIFY CALL 'NOTIFY' HAPPENED 2 TIMES
+           VERIFY READ RECV-FILE HAPPENED 4 TIMES
+           VERIFY WRITE REMIND-FILE HAPPENED 2 TIMES
+           VERIFY CLOSE REMIND-FILE HAPPENED ONCE
+
+       TESTCASE 'interface: NOTIFY does not send the reminder'
+           MOCK CALL 'NOTIFY'
+               EXPECT WS-N-INVOICE TO BE 'IN000101'
+               MOVE "99" TO WS-N-RESULT
+           END-MOCK
+           MOCK FILE RECV-FILE
+               ON READ
+                   IF CBLT-READ-COUNT = 1
+                       MOVE "IN000101" TO RECV-INVOICE
+                       MOVE "RIVERA" TO RECV-CUSTOMER
+                       MOVE 1234.56 TO RECV-AMOUNT
+                       MOVE 45 TO RECV-DAYS-LATE
+                   ELSE
+                       SET CBLT-AT-END TO TRUE
+                   END-IF
+           END-MOCK
+           RUN
+           EXPECT T-LINES TO BE NUMERIC 1
+           EXPECT T-REMINDER(1) TO CONTAIN 'REMINDER NOT SENT'
+
+       TESTCASE 'the fee is 1.5% of the amount, rounded'
+           MOVE 1234.56 TO RECV-AMOUNT
+           PERFORM 2100-FEE
+           EXPECT WS-FEE TO BE NUMERIC 18.52
+           EXPECT WS-TOTAL-FEES TO BE NUMERIC 18.52
+
+       TESTCASE 'the fee is never below the minimum'
+           MOVE 200 TO RECV-AMOUNT
+           PERFORM 2100-FEE
+           EXPECT WS-FEE TO BE NUMERIC 10.00
+
+       TESTCASE 'an invoice exactly 30 days late gets no reminder'
+           MOCK FILE RECV-FILE
+               ON READ
+                   MOVE "IN000104" TO RECV-INVOICE
+                   MOVE 30 TO RECV-DAYS-LATE
+           END-MOCK
+           PERFORM 2000-PROCESS
+           EXPECT WS-READ-COUNT TO BE NUMERIC 1
+           EXPECT WS-REMIND-COUNT TO BE NUMERIC 0
+           VERIFY CALL 'NOTIFY' NEVER HAPPENED
+
+       TESTCASE 'with the fee mocked, every reminder is still written'
+           MOCK PARAGRAPH 2100-FEE
+               MOVE 1 TO WS-FEE
+           END-MOCK
+           RUN
+           EXPECT T-LINES TO BE NUMERIC 2
+           EXPECT T-REMINDER(1) TO CONTAIN '1.00 REMINDER SENT'
+           EXPECT WS-TOTAL-FEES TO BE NUMERIC 0
+           VERIFY PARAGRAPH 2100-FEE HAPPENED 2 TIMES

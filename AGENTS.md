@@ -9,7 +9,7 @@ Instructions for coding agents that work on Cobalto itself. To use Cobalto from 
 - [src/cobalto/](src/cobalto/): the CLI, a Python package. The module map is in the [reference](docs/reference.md#source-layout). It also holds the COBOL core (`lib/`) and the built-in profiles (`profiles/`).
 - [vscode-cobalto/](vscode-cobalto/): the VS Code extension, in TypeScript. Its [DEVELOPMENT.md](vscode-cobalto/DEVELOPMENT.md) covers its build and checks.
 - [tests/](tests/): Cobalto's own tests.
-- [examples/](examples/): the example project, seven synthetic programs and their suites.
+- [examples/](examples/): the example project, eight synthetic programs and their suites.
 - [docs/](docs/): the reference, the design document and the guides.
 
 ## Setup
@@ -44,7 +44,7 @@ Two traps:
 ## Rules a change has to respect
 
 - **Standard library only, on Python 3.9.** No dependencies in `pyproject.toml`, no imports from outside the standard library, and no syntax newer than 3.9, such as `match` or `X | Y` type unions. CI runs the CLI's layers on Python 3.9 and 3.13, so a newer local Python does not catch a mistake here.
-- **COBOL 85 in fixed format**, in the core (`src/cobalto/lib/`) and in everything the CLI generates: no extensions, no intrinsic functions, no line past column 72. `tests/dialects/` checks it in eight strict dialects of GnuCOBOL. Do not change the core without an issue that discusses it first: every compiler listed as verified would have to be verified again.
+- **COBOL 85 in fixed format**, in the core (`src/cobalto/lib/`) and in everything the CLI generates: no extensions, no intrinsic functions, no line past column 72. A comment is a line with `*>` in column 7, never a bare `*`: an in-program copy keeps the format of its program, which may be free format, and the core is copied into it. `tests/dialects/` checks it in eight strict dialects of GnuCOBOL, and `tests/unit/test_cobolgen.py` checks the comments. Do not change the core without an issue that discusses it first: every compiler listed as verified would have to be verified again.
 - **A code for every message.** A new error or warning goes in the catalog in `src/cobalto/messages.py`, gets a scenario in `tests/cli/selftest.py`, and is listed in the "Output" section of [docs/reference.md](docs/reference.md#output).
 - **Outputs that other programs read are contracts, versioned with `schema`.** These are the `--json` outputs, `build/results.json`, the JUnit properties and the JSON files in `build/`, and the VS Code extension is one of their readers. Adding a field is fine. Changing or removing one means raising `SCHEMA` in `src/cobalto/messages.py`, updating `SUPPORTED_SCHEMA` in `vscode-cobalto/src/dap/schema.ts` when the extension reads the new format, and listing the change in [CHANGELOG.md](CHANGELOG.md).
 - **Never a silent pass.** When Cobalto cannot check something faithfully, it reports an error or a warning. Do not make a check pass by skipping it, by catching and ignoring an exception, or by loosening a comparison.

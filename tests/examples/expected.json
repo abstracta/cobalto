@@ -2,14 +2,14 @@
   "gnucobol": {
     "exit": 1,
     "totals": {
-      "cases": 105,
-      "asserts": 415,
+      "cases": 111,
+      "asserts": 438,
       "failed_asserts": 2,
       "failed_cases": 2,
       "skipped": 6,
       "errors": 0,
-      "interface": 46,
-      "internal": 58
+      "interface": 48,
+      "internal": 62
     },
     "not_passed": {
       "TSTCLOSE / pending: movements in foreign currency": "skipped",
@@ -24,30 +24,30 @@
     "missing_suites": 0,
     "coverage": {
       "paragraphs": [
-        34,
-        35
+        40,
+        41
       ],
       "statements": [
-        218,
-        220
+        248,
+        250
       ],
       "branches": [
-        109,
-        109
+        117,
+        117
       ]
     }
   },
   "gnucobol-ibm": {
     "exit": 1,
     "totals": {
-      "cases": 105,
-      "asserts": 415,
+      "cases": 111,
+      "asserts": 438,
       "failed_asserts": 12,
       "failed_cases": 7,
       "skipped": 6,
       "errors": 0,
-      "interface": 46,
-      "internal": 58
+      "interface": 48,
+      "internal": 62
     },
     "not_passed": {
       "TSTCLOSE / the batch counter wraps to zero after 9999": "failed",
@@ -67,30 +67,30 @@
     "missing_suites": 0,
     "coverage": {
       "paragraphs": [
-        34,
-        35
+        40,
+        41
       ],
       "statements": [
-        218,
-        220
+        248,
+        250
       ],
       "branches": [
-        109,
-        109
+        117,
+        117
       ]
     }
   },
   "gnucobol-mf": {
     "exit": 1,
     "totals": {
-      "cases": 105,
-      "asserts": 415,
+      "cases": 111,
+      "asserts": 438,
       "failed_asserts": 5,
       "failed_cases": 4,
       "skipped": 6,
       "errors": 0,
-      "interface": 46,
-      "internal": 58
+      "interface": 48,
+      "internal": 62
     },
     "not_passed": {
       "TSTCLOSE / the batch counter wraps to zero after 9999": "failed",
@@ -107,30 +107,30 @@
     "missing_suites": 0,
     "coverage": {
       "paragraphs": [
-        34,
-        35
+        40,
+        41
       ],
       "statements": [
-        218,
-        220
+        248,
+        250
       ],
       "branches": [
-        109,
-        109
+        117,
+        117
       ]
     }
   },
   "gnucobol-coverage": {
     "exit": 1,
     "totals": {
-      "cases": 105,
-      "asserts": 415,
+      "cases": 111,
+      "asserts": 438,
       "failed_asserts": 2,
       "failed_cases": 2,
       "skipped": 6,
       "errors": 0,
-      "interface": 46,
-      "internal": 58
+      "interface": 48,
+      "internal": 62
     },
     "not_passed": {
       "TSTCLOSE / pending: movements in foreign currency": "skipped",
@@ -147,14 +147,14 @@
   "remote-sim": {
     "exit": 1,
     "totals": {
-      "cases": 105,
-      "asserts": 415,
+      "cases": 111,
+      "asserts": 438,
       "failed_asserts": 12,
       "failed_cases": 4,
       "skipped": 6,
       "errors": 0,
-      "interface": 46,
-      "internal": 58
+      "interface": 48,
+      "internal": 62
     },
     "not_passed": {
       "TSTCLOSE / pending: movements in foreign currency": "skipped",
@@ -171,16 +171,16 @@
     "missing_suites": 0,
     "coverage": {
       "paragraphs": [
-        34,
-        35
+        40,
+        41
       ],
       "statements": [
-        214,
-        220
+        244,
+        250
       ],
       "branches": [
-        105,
-        109
+        113,
+        117
       ]
     }
   }

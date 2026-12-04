@@ -77,7 +77,9 @@ class CobolWriter:
         self._emit(text.rstrip("\n"), origin)
 
     def comment(self, text):
-        self._emit("      * " + cut(text, 64), None)
+        # *> in column 7 is a comment line in fixed format and a comment in
+        # free format: an in-program copy keeps the format of its source
+        self._emit("      *> " + cut(text, 63), None)
 
     def _emit(self, line, origin):
         if width(line) > self.limit:

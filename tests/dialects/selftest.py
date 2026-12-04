@@ -8,7 +8,8 @@ GnuCOBOL's default dialect would hide an extension that slipped in. This
 script generates the example project with coverage and passes every one of
 those sources, and the example programs themselves, through
 `cobc -fsyntax-only -std=DIALECT` for each strict dialect. It expects no
-errors and no warnings.
+errors and no warnings. The example program in free format, and its
+copies, are not checked in the dialects that have no free format.
 
 It does the same with the in-program copies of the programs with embedded
 SQL in tests/fixtures/sql, generated with no precompiler ("exec_sql":
@@ -55,6 +56,18 @@ EXCEPTIONS = {
     ("rm-strict", "build/TSTCLOSE.cbl"): "FUNCTION 'LENGTH' unknown",
 }
 
+# Free format is COBOL 2002, and the dialects of COBOL 85, IBM and RM/COBOL
+# have none, so a free-format source is not checked against them. The
+# example program OVERDUE is in free format, and so are its copies, which
+# keep the format of the program. The other five dialects check them in
+# full, with the code Cobalto adds to them.
+NO_FREE_FORMAT = ("cobol85", "ibm-strict", "rm-strict")
+FREE_FORMAT_SOURCES = ("src/OVERDUE.cbl", "build/cov/OVERDUE.cbl", "build/TSTOVER.cbl")
+
+
+def applies(dialect, source):
+    return not (dialect in NO_FREE_FORMAT and source in FREE_FORMAT_SOURCES)
+
 
 def check(project, dialect, source):
     """(dialect, source, problem or None) for one source in one dialect."""
@@ -99,7 +112,8 @@ def main():
             print(r.stdout + r.stderr)
             return 2
         sql_sources = sorted(os.path.relpath(f, tmp) for f in glob.glob(os.path.join(sql_project, "build", "*.cbl")))
-        jobs = [(project, d, s) for d in wanted for s in sources] + [(tmp, d, s) for d in wanted for s in sql_sources]
+        jobs = [(project, d, s) for d in wanted for s in sources if applies(d, s)] + \
+               [(tmp, d, s) for d in wanted for s in sql_sources]
         sources += sql_sources
         with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
             results = list(pool.map(lambda j: check(*j), jobs))
@@ -107,7 +121,10 @@ def main():
     for dialect in wanted:
         problems = [(s, p) for d, s, p in results if d == dialect and p]
         excepted = sum(1 for d, s in EXCEPTIONS if d == dialect)
-        note = f" ({excepted} known exception(s))" if excepted else ""
+        skipped = sum(1 for s in sources if not applies(dialect, s))
+        notes = ([f"{excepted} known exception(s)"] if excepted else []) + \
+                ([f"{skipped} free-format source(s) not checked"] if skipped else [])
+        note = f" ({', '.join(notes)})" if notes else ""
         print(f"  {'OK  ' if not problems else 'FAIL'} {dialect:12s} {len(sources)} sources{note}")
         for source, problem in problems:
             print(f"         {os.path.basename(source) if os.path.isabs(source) else source}:")

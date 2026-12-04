@@ -92,7 +92,7 @@ export async function run(): Promise<void> {
   for (const v of r.values()) {
     counts[v] = (counts[v] ?? 0) + 1;
   }
-  check(counts.failed === 2 && counts.skipped === 6 && counts.errored === 0 && counts.passed + 8 === 105, `105 test cases: ${JSON.stringify(counts)}`);
+  check(counts.failed === 2 && counts.skipped === 6 && counts.errored === 0 && counts.passed + 8 === 111, `111 test cases: ${JSON.stringify(counts)}`);
   check(state('interface: master file goes in, transactions come out') === 'passed', `TSTBATCH interface test case: ${state('interface: master file goes in, transactions come out')}`);
   // suites for programs that model a business: TSTCLOSE, TSTLOAN, TSTBATCH
   const tstclose = items.find((i) => i.label === 'TSTCLOSE');

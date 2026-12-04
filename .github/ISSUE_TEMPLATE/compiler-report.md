@@ -37,7 +37,7 @@ The totals line of `cobalto test --profile NAME --coverage`:
 
 ```
 
-The reference is 105 test cases, 415 asserts, 2 intentional failures, 6 skipped, 0 errors.
+The reference is 111 test cases, 438 asserts, 2 intentional failures, 6 skipped, 0 errors.
 Test cases that differ from it, and the reason for each if you know it:
 
 ## What was not tried
