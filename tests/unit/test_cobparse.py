@@ -235,6 +235,82 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(cobparse.classify(raw, "free"), ("code", raw, 1))
 
 
+class UnknownIndicatorTest(TempDirTestCase):
+    """unknown_indicator() and Program.unknown_indicators: a character in
+    column 7 of a fixed-format line that is not an indicator the parser
+    knows. GnuCOBOL 3.2 rejects each of them ("invalid indicator"), and a
+    copy that rewrites the line does not keep it."""
+
+    def test_the_indicators_the_parser_knows(self):
+        for raw in (card("ADD 1 TO WS-A."), card("a comment", "*"), card("a new page", "/"),
+                    card('"A CONTINUED LITERAL"', "-"), card("DISPLAY WS-A", "D"), card("DISPLAY WS-A", "d"),
+                    '      $SET SOURCEFORMAT"FIXED"', '      >>D DISPLAY "DEBUG"', "      \tADD 1 TO WS-A.",
+                    "000100", "00010", ""):
+            with self.subTest(raw=raw):
+                self.assertIsNone(cobparse.unknown_indicator(raw))
+
+    def test_any_other_character_is_shown_quoted(self):
+        self.assertEqual(cobparse.unknown_indicator(card("ADD 1 TO WS-A.", "X")), "'X'")
+        self.assertEqual(cobparse.unknown_indicator("      X"), "'X'")
+        # a directive starts with two: one alone is not an indicator
+        self.assertEqual(cobparse.unknown_indicator(card(" ADD 1 TO WS-A.", ">")), "'>'")
+
+    def test_a_byte_outside_printable_ascii_is_shown_in_hexadecimal(self):
+        self.assertEqual(cobparse.unknown_indicator(card("ADD 1 TO WS-A.", "\f")), "X'0C'")
+        # the D1 of a Latin-1 Ñ, kept as a surrogate by load_lines
+        self.assertEqual(cobparse.unknown_indicator(card("ADD 1 TO WS-A.", "\udcd1")), "X'D1'")
+
+    def test_column_7_is_the_7th_byte(self):
+        # Ñ takes bytes 6 and 7 in UTF-8 (C3 91): the compiler reads 91 as the indicator
+        self.assertEqual(cobparse.unknown_indicator("AAAAAÑ   ADD 1 TO WS-A."), "X'91'")
+        # AÑO26 is six bytes in five characters: the indicator is the byte after them
+        self.assertIsNone(cobparse.unknown_indicator("AÑO26    ADD 1 TO WS-A."))
+        self.assertIsNone(cobparse.unknown_indicator("AÑO26*   A COMMENT"))
+        self.assertEqual(cobparse.unknown_indicator("AÑO26X   ADD 1 TO WS-A."), "'X'")
+
+    def odd_program(self, copy_indicator=" "):
+        self.write("ITEMS.cpy", card("05  ITEM-CODE             PIC X(4).", "Y") + "\n")
+        return self.write("ODD.cbl", "\n".join([
+            card("IDENTIFICATION DIVISION."), card("PROGRAM-ID. ODD."), card("DATA DIVISION."),
+            card("WORKING-STORAGE SECTION."), card("01  WS-ITEM."), card("    COPY ITEMS.", copy_indicator),
+            card("PROCEDURE DIVISION."), card("MAIN-PARA."), card("    GOBACK.", "X")]) + "\n")
+
+    def test_a_program_lists_each_with_its_file_and_line(self):
+        """The lines of the file come first, then those of each copybook
+        as it is expanded."""
+        path = self.odd_program()
+        expected = [(path, 9, "'X'"), (os.path.join(self.tmp, "ITEMS.cpy"), 1, "'Y'")]
+        self.assertEqual(Program(path).unknown_indicators, expected)
+        self.assertEqual(cobparse.unknown_indicators(path), expected)
+
+    def test_the_line_of_a_copy_statement_counts(self):
+        # the copies hold the copybook in its place, so they never hold this line
+        path = self.odd_program(copy_indicator="Z")
+        self.assertIn((path, 6, "'Z'"), Program(path).unknown_indicators)
+
+    def test_a_program_without_them_has_none(self):
+        self.assertEqual(Program(self.write("OK.cbl", fixed(support.program_text("""
+            * a comment
+            / a new page
+            MAIN-PARA.
+                DISPLAY "SPLIT
+            -       " LITERAL"
+                GOBACK.
+        """)))).unknown_indicators, [])
+
+    def test_free_format_has_no_indicator_column(self):
+        # column 7 of PROGRAM-ID is M
+        path = self.write("FREE.cbl", ">>SOURCE FORMAT IS FREE\nIDENTIFICATION DIVISION.\n"
+                                      "PROGRAM-ID. FREEPROG.\nPROCEDURE DIVISION.\nGOBACK.\n")
+        self.assertEqual(Program(path).unknown_indicators, [])
+        self.assertEqual(cobparse.unknown_indicators(path), [])
+
+    def test_the_example_programs_have_none(self):
+        for path in sorted(glob.glob(os.path.join(support.EXAMPLES, "src", "*.cbl"))):
+            with self.subTest(program=os.path.basename(path)):
+                self.assertEqual(cobparse.unknown_indicators(path, [os.path.join(support.EXAMPLES, "src")]), [])
+
+
 class FormatDetectionTest(TempDirTestCase):
     def test_source_format_free_directive(self):
         self.assertEqual(cobparse.detect_format([">>SOURCE FORMAT IS FREE", "IDENTIFICATION DIVISION."]), "free")

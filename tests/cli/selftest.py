@@ -2081,6 +2081,68 @@ def w305(p):
     p.write("src/TWOPROG.cbl", TWOPROG)
 
 
+# A character in column 7 that is not an indicator: GnuCOBOL 3.2 rejects the
+# line ("invalid indicator"). The copies rewrite the line, because of the
+# GOBACK, and indent it with spaces, so the character would not reach the
+# compiler. In BADSEQ, the Ñ that ends the sequence area takes bytes 6 and 7
+# in UTF-8, and the compiler reads its second byte (91) as the indicator.
+BADIND = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. {name}.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-A                      PIC 9(4) VALUE 0.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+{seq}   ADD 1 TO WS-A GOBACK.
+"""
+
+BADIND_SUITE = """\
+       TESTSUITE {suite} 'A program the compiler rejects'
+       PROGRAM {program}
+
+       TESTCASE 'adds one'
+           PERFORM MAIN-PARA
+           EXPECT WS-A TO BE NUMERIC 1
+"""
+
+
+def run_cli(p, *args):
+    r = subprocess.run([*CLI, *args], cwd=p.root, capture_output=True, text=True, timeout=600)
+    return r.returncode, r.stdout + r.stderr
+
+
+@scenario("INDICATOR-COV", "a character in column 7 that is not an indicator: with --coverage the original is "
+                           "compiled (W305) and the compiler rejects it (E201), as without --coverage",
+          args=("test", "--coverage"), rc=2,
+          expect=("CBLT-W305: src/BADIND.cbl is not instrumented for coverage (src/BADIND.cbl:8 has 'X' in column 7",
+                  "CBLT-W305: src/BADSEQ.cbl is not instrumented for coverage (src/BADSEQ.cbl:8 has X'91' in column 7",
+                  "CBLT-E201: compile error in src/BADIND.cbl:8: invalid indicator",
+                  "CBLT-E201: compile error in src/BADSEQ.cbl:8: invalid indicator"),
+          absent=("Cases:", "build/cov/BAD"))
+def indicator_cov(p):
+    p.write("src/BADIND.cbl", BADIND.format(name="BADIND", seq="      X"))
+    p.write("src/BADSEQ.cbl", BADIND.format(name="BADSEQ", seq="AAAAAÑ"))
+    p.write("tests/BADIND.cblt", BADIND_SUITE.format(suite="TSTBAD", program="BADIND"))
+    p.write("tests/BADSEQ.cblt", BADIND_SUITE.format(suite="TSTSEQ", program="BADSEQ"))
+    rc, out = run_cli(p, "test")
+    assert rc == 2 and "CBLT-E201: compile error in src/BADIND.cbl:8: invalid indicator" in out, out
+    assert "CBLT-W305" not in out, out
+
+
+@scenario("INDICATOR-OUTSIDE", "a character in column 7 that is not an indicator, in a program outside \"sources\": "
+                               "no build compiles the original, so the in-program suite stops with E406",
+          args=("test", "--coverage"), rc=2,
+          expect=("CBLT-E406: program other/BADIND.cbl cannot be used in in-program mode: "
+                  "other/BADIND.cbl:8 has 'X' in column 7",),
+          absent=("Cases:",))
+def indicator_outside(p):
+    p.write("other/BADIND.cbl", BADIND.format(name="BADIND", seq="      X"))
+    p.write("tests/BADIND.cblt", BADIND_SUITE.format(suite="TSTBAD", program='"other/BADIND.cbl"'))
+    rc, out = run_cli(p, "test")
+    assert rc == 2 and "CBLT-E406" in out, out
+
+
 @scenario("W306", "coverage requested but no instrumented program ran", args=("test", "--coverage"), rc=0,
           expect=("CBLT-W306",))
 def w306(p):

@@ -1,7 +1,8 @@
 """Unit tests for cobalto.build: which programs under test turn on the
 keeping of RETURN-CODE in the external suites, what a build with no SQL
-precompiler compiles, which external suites it leaves out of the run, and
-the encoding of the files it generates.
+precompiler compiles, which external suites it leaves out of the run, the
+encoding of the files it generates, and what it does with a program that
+has a character in column 7 that is not an indicator.
 
 The sources are small synthetic files; no compiler is needed.
 """
@@ -20,6 +21,7 @@ from cobalto.build import sources_use_return_code
 from cobalto.cobolgen import width
 from cobalto.config import load_config
 from cobalto.dsl import parse_dsl
+from cobalto.messages import CobaltoError
 
 
 class SourcesUseReturnCodeTest(TempDirTestCase):
@@ -199,6 +201,90 @@ class GeneratedFilesTest(TempDirTestCase):
                     data = self.read_bytes(copy)
                     self.assertIn(b'           MOVE "MU\xd1OZ" TO WS-NAME\n', data, copy)
                     self.assertNotIn(b"\xef\xbf\xbd", data, copy)
+
+
+class UnknownIndicatorTest(TempDirTestCase):
+    """A program with a character in column 7 that is not an indicator
+    Cobalto knows, which GnuCOBOL 3.2 rejects: the copies Cobalto rewrites
+    do not keep that character, so the original is what has to be compiled."""
+
+    BADIND = "\n".join([
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. BADIND.",
+        "       DATA DIVISION.",
+        "       WORKING-STORAGE SECTION.",
+        "       01  WS-A                      PIC 9(4) VALUE 0.",
+        "       PROCEDURE DIVISION.",
+        "       MAIN-PARA.",
+        "      X   ADD 1 TO WS-A GOBACK.",
+        ""])
+
+    def setUp(self):
+        super().setUp()
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+
+    def project(self, path, program="BADIND", text=None):
+        self.write(path, text or self.BADIND)
+        self.write("tests/BAD.cblt", fixed(f"""
+            TESTSUITE TSTBAD 'A program the compiler rejects'
+            PROGRAM {program}
+
+            TESTCASE 'adds one'
+                PERFORM MAIN-PARA
+                EXPECT WS-A TO BE NUMERIC 1
+        """))
+
+    def generate(self, coverage=False, exec_sql="mock"):
+        cfg = load_config("cblt.json", required=False)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            gen = build.generate(cfg, dict(cfg["profiles"]["gnucobol"], exec_sql=exec_sql), coverage=coverage)
+        return gen, err.getvalue()
+
+    def test_with_coverage_the_original_is_compiled_with_w305(self):
+        self.project(os.path.join("src", "BADIND.cbl"))
+        gen, err = self.generate(coverage=True)
+        self.assertEqual(gen.sources, [os.path.join("src", "BADIND.cbl")])
+        self.assertIn("CBLT-W305", err)
+        self.assertIn(f"{os.path.join('src', 'BADIND.cbl')}:8 has 'X' in column 7", err)
+        self.assertFalse(os.path.exists(os.path.join("build", "cov", "BADIND.cbl")))
+
+    def test_without_coverage_the_original_is_compiled(self):
+        self.project(os.path.join("src", "BADIND.cbl"))
+        gen, err = self.generate()
+        self.assertEqual(gen.sources, [os.path.join("src", "BADIND.cbl")])
+        self.assertEqual(err, "")
+
+    def test_a_program_outside_sources_stops_the_run_with_e406(self):
+        path = os.path.join("other", "BADIND.cbl")
+        self.project(path, program='"other/BADIND.cbl"')
+        for coverage in (False, True):
+            with self.subTest(coverage=coverage):
+                with self.assertRaises(CobaltoError) as cm:
+                    self.generate(coverage=coverage)
+                self.assertEqual(cm.exception.code, "E406")
+                self.assertIn(f"{path}:8 has 'X' in column 7", cm.exception.message)
+
+    def test_a_program_outside_sources_without_one_is_tested(self):
+        self.project(os.path.join("other", "BADIND.cbl"), program='"other/BADIND.cbl"',
+                     text=self.BADIND.replace("      X   ADD", "          ADD"))
+        gen, err = self.generate(coverage=True)
+        self.assertEqual([s.id for s in gen.suites], ["TSTBAD"])
+        self.assertNotIn("CBLT-", err)
+
+    def test_a_program_that_w309_leaves_out_stops_the_run_with_e406(self):
+        path = os.path.join("src", "BADIND.cbl")
+        self.project(path, text=self.BADIND.replace("       MAIN-PARA.\n",
+                                                    "       MAIN-PARA.\n           EXEC SQL COMMIT END-EXEC\n"))
+        with self.assertRaises(CobaltoError) as cm:
+            self.generate()
+        self.assertEqual(cm.exception.code, "E406")
+        self.assertIn(f"{path}:9 has 'X' in column 7", cm.exception.message)
+        # with a precompiler the build compiles the original
+        gen, _ = self.generate(exec_sql="precompiler")
+        self.assertEqual(gen.sources, [path])
 
 
 def suite_text(cases, head="       TESTSUITE TSTEXT 'Calls through the interface'\n"):

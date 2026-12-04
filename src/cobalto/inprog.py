@@ -101,6 +101,14 @@ class InProgramError(CobaltoError):
     coverage."""
 
 
+def unknown_indicator_text(found):
+    """What a message says of the lines that Program.unknown_indicators
+    lists: the first one, and how many more there are."""
+    path, no, ind = found[0]
+    more = f" (and {len(found) - 1} more line(s))" if len(found) > 1 else ""
+    return f"{path}:{no} has {ind} in column 7, which is not an indicator Cobalto knows{more}"
+
+
 def target_key(kind, name):
     kind = kind.upper()
     if kind == "PARAGRAPH":
@@ -1283,11 +1291,18 @@ def generate(suite, prog_path, copy_dirs, with_coverage=False, exec_sql="precomp
 
 
 def generate_coverage(prog_path, copy_dirs):
-    """Instrumented copy of the program (external mode). Returns (writer, plan)."""
+    """Instrumented copy of the program (external mode). Returns (writer, plan).
+    A program with a character in column 7 that is not an indicator raises
+    ValueError: the copy indents each line it rewrites with spaces, so that
+    character would not reach the compiler, and the build compiles the
+    original instead (CBLT-W305), which the compiler judges as written."""
     try:
         prog = Program(prog_path, copy_dirs)
     except ParseError as e:
         raise InProgramError("E404", detail=str(e))
+    if prog.unknown_indicators:
+        raise ValueError(unknown_indicator_text(prog.unknown_indicators)
+                         + ", and the instrumented copy does not keep column 7 of the lines it rewrites")
     g = Generator(None, prog)
     g.cov = covmod.Plan(prog, keep_rc=g.keep_rc)
     return g.generate_coverage_copy(), g.cov
