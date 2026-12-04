@@ -10,6 +10,7 @@ import unittest
 import support  # noqa: F401  (puts src/ on sys.path)
 
 from cobalto import cobparse, condcov
+from cobalto.cobolgen import width
 from cobalto.condcov import CondError
 
 COND_NAMES = {"WS-DONE", "WS-OPEN"}
@@ -455,6 +456,15 @@ class BuildTest(unittest.TestCase):
         self.assertLessEqual(max(len(ln) for ln in lines), 44)
         joined = " ".join(ln.strip() for ln in lines)
         self.assertIn("IF WS-TABLE-ENTRY-WITH-A-LONG-NAME(WS-A) = WS-ANOTHER-RATHER-LONG-NAME", joined)
+
+    def test_the_column_budget_is_counted_in_bytes(self):
+        # the second operand is one level in, with 42 columns: "IF WS-TEXT =
+        # '...'" takes 38 characters and 48 bytes, so the literal goes on a
+        # line of its own
+        literal = "'" + "Ñ" * 10 + "A" * 13 + "'"
+        lines, _ = self.build("WS-A = 1 AND WS-TEXT = " + literal)
+        self.assertLessEqual(max(width(ln) for ln in lines), 44)
+        self.assertIn(literal, [ln.strip() for ln in lines])
 
     def test_operand_too_long_to_wrap_is_not_measured(self):
         with self.assertRaises(CondError):

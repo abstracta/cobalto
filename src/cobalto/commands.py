@@ -18,7 +18,8 @@ from .messages import MESSAGES, SCHEMA, VERSION, CobaltoError, emit_json, msg, m
 from .remote import MANIFEST, clean_screen, read_manifest, run_remote
 from .reports import (render_console, report_coverage, write_json, write_junit,
                      write_sonar_tests)
-from .results import build_run, error_run, parse_results, read_records, reason_text, split_output
+from .results import (build_run, decode_lines, error_run, parse_results, read_records, reason_text,
+                      split_output, trim)
 from .runner import compile_step, run_local
 
 
@@ -60,7 +61,7 @@ def cmd_report(a):
         outputs, rc = {}, 0
         if a.output:
             with open(a.output, "rb") as fh:
-                screen = fh.read().decode("latin-1")
+                screen = decode_lines(fh.read())
             outputs = split_output(clean_screen(screen))
             if "CBLT-RUN-OK" not in screen:
                 rc = 1
@@ -111,7 +112,7 @@ def report(gen, prof, fmt, build, results_path, outputs, rc, verbose, pname):
     raw = read_records(results_path, prof["results_format"])
     if raw is None:
         raise CobaltoError("E300", path=results_path)
-    records = [r.rstrip() for r in raw]
+    records = trim(raw)
     run = build_run(gen, parse_results(records), outputs, rc, raw, pname)
     for line in render_console(run, verbose):
         print(line)

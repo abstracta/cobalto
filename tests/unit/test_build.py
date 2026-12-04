@@ -1,12 +1,15 @@
 """Unit tests for cobalto.build: which programs under test turn on the
 keeping of RETURN-CODE in the external suites, what a build with no SQL
-precompiler compiles, and which external suites it leaves out of the run.
+precompiler compiles, which external suites it leaves out of the run, and
+the encoding of the files it generates.
 
 The sources are small synthetic files; no compiler is needed.
 """
 import contextlib
 import io
 import os
+import subprocess
+import sys
 import unittest
 
 import support
@@ -115,6 +118,30 @@ class WithoutExecSqlTest(TempDirTestCase):
         self.assertEqual(mock.sources, [])
         with_precompiler = dict(cfg["profiles"]["gnucobol"], exec_sql="precompiler")
         self.assertEqual(build.generate(cfg, with_precompiler).sources, [os.path.join("src", "ACCT.cbl")])
+
+
+class GeneratedFilesTest(TempDirTestCase):
+    def test_generated_sources_are_utf8_whatever_the_locale(self):
+        """The widths of the generated lines are counted in UTF-8 bytes
+        (cobolgen.width), so the files are written in UTF-8 even when the
+        locale says ASCII."""
+        self.write("tests/ENC.cblt", "       TESTSUITE TSTENC 'Outside ASCII'\n\n"
+                                     "       WORKING-STORAGE SECTION.\n"
+                                     "       01  WS-NAME                   PIC X(10).\n\n"
+                                     "       TESTCASE 'señal'\n"
+                                     "           MOVE \"MUÑOZ\" TO WS-NAME\n"
+                                     "           EXPECT WS-NAME TO BE 'MUÑOZ'\n")
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); from cobalto.build import generate; "
+                  "from cobalto.config import load_config; cfg = load_config('cblt.json', required=False); "
+                  "generate(cfg, cfg['profiles']['gnucobol'])")
+        env = dict(os.environ, LC_ALL="C", LANG="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        r = subprocess.run([sys.executable, "-c", script, support.SRC], cwd=self.tmp, env=env,
+                           capture_output=True, text=True, errors="replace")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(self.tmp, "build", "TSTENC.cbl"), "rb") as fh:
+            lines = fh.read().decode("utf-8").splitlines()
+        self.assertIn('           MOVE "señal" TO CBLT-CASE-NAME(1:6)', lines)
+        self.assertIn('           MOVE "EXPECT WS-NAME TO BE \'MUÑOZ\'" TO CBLT-MSG(1:29)', lines)
 
 
 def suite_text(cases, head="       TESTSUITE TSTEXT 'Calls through the interface'\n"):

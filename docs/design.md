@@ -110,7 +110,7 @@ The check that keeps this honest is `tests/dialects/`: the library, the generate
 
 These are constants in the COBOL, chosen to be comfortable. Raising one costs memory and nothing else.
 
-- Alphanumeric comparison uses 256 bytes. The report shows the first 60 characters of the expected and the actual value, and 59 of the description.
+- Alphanumeric comparison uses 256 bytes. The report shows the first 60 bytes of the expected and the actual value, and 59 of the description.
 - Numeric comparison uses `S9(15)V9(3)`: three decimals.
 - The log keeps the first 500 entries of a suite (asserts plus one entry per test case). Further asserts are still counted, and the CLI says how many arrived with no detail (`CBLT-W308`). If one of those failed, the suite is reported as an error: a failure that cannot be shown is never a pass.
 - A program can have at most 9999 coverage counters, and a run 30,000 counters across 200 programs.
@@ -136,6 +136,8 @@ Records are 200 bytes. The `A` record has fixed columns, and the CLI reads it by
 **Records that arrive damaged.** When a results file is brought back from a host by hand, for example copied from a terminal, lines can come cut at the screen width. A complete `A` record always reaches a known column, so the CLI can tell a cut record from a short one and says so (`CBLT-W307`) instead of reporting a truncated value as the real one.
 
 **Output per test case.** The driver and the suites write `CBLT-T|suite` and `CBLT-C|case` markers with `DISPLAY`. The CLI captures the standard output and splits it at those markers, so the `DISPLAY`s of a program end up attached to the test case that produced them. `DISPLAY` is standard, and nothing has to be redirected from inside the COBOL.
+
+**Text outside ASCII.** The fields of an `A` record are at fixed byte positions, so the CLI reads a record one character per byte, splits it by position, and only then decodes each field: as UTF-8 when its bytes are valid UTF-8, and as Latin-1 otherwise. A field cut at its size can end inside a UTF-8 character, and that piece is dropped rather than shown broken. The guess only affects what the reports show: the COBOL code compared the bytes and gave the verdict. Which code page the data is in is a property of the host, which a profile does not record today. Going the other way, the generator counts the columns of a line and the lengths of reference modifications in UTF-8 bytes, because the compiler does (GnuCOBOL 3.2 cuts a fixed-format line at its 72nd byte), and a literal continued on the next line reaches column 72 exactly, because the compiler pads a shorter line with spaces that become part of the literal.
 
 **Control bytes.** `CBLTREC` replaces bytes below space with `?` in the expected value, the actual value and the description. An assert on an uninitialized record area would otherwise put binary data in a text file, which some runtimes reject.
 

@@ -24,6 +24,20 @@ def case_record(name, status="C"):
     return assert_record(status, 0, "CASE", name)
 
 
+def as_read(*fields, sizes=(60, 60, 60)):
+    """A record from its fields in bytes, each padded to its size in bytes,
+    one character per byte as read_records leaves it."""
+    head, *rest = fields
+    data = head + b"".join(b"|" + f.ljust(n) for f, n in zip(rest, sizes))
+    return data.decode("latin-1")
+
+
+def utf8_assert(status, number, kind, expected="", actual="", message=""):
+    """An A record of text saved as UTF-8, as the COBOL code writes it."""
+    head = f"A|{status}|{number:05d}|{kind:<8}".encode("ascii")
+    return as_read(head, expected.encode("utf-8"), actual.encode("utf-8"), message.encode("utf-8"))
+
+
 RATES = ["T|TSTRATES",
          case_record("large amount gets the top rate"),
          assert_record("P", 1, "EQN", "1600", "1600", "EXPECT WS-RESULT TO BE NUMERIC 1600"),
@@ -172,6 +186,16 @@ class ReadRecordsTest(TempDirTestCase):
     def test_bytes_outside_ascii_do_not_break_the_reading(self):
         path = self.write_bytes("results.txt", b"T|TSTRATES\nA|F|00001|EQ      |caf\xe9\n")
         self.assertEqual(results.read_results(path, "lines")[1], "A|F|00001|EQ      |caf\xe9")
+
+    def test_a_byte_85_does_not_end_a_record(self):
+        # "Å" is C3 85 in UTF-8; read as text, 85 would end the line
+        path = self.write_bytes("results.txt", "T|TSTRATES\nA|F|00001|EQ      |ÅSA\n".encode("utf-8"))
+        self.assertEqual(results.read_records(path, "lines"), ["T|TSTRATES", "A|F|00001|EQ      |\xc3\x85SA"])
+
+    def test_trimming_keeps_the_bytes_of_a_character_at_the_end(self):
+        # "à" is C3 A0: A0 is white space for Python, never for the reader
+        path = self.write_bytes("results.txt", "E|TSTà   \nE|TSTÅ\n".encode("utf-8"))
+        self.assertEqual(results.read_results(path, "lines"), ["E|TST\xc3\xa0", "E|TST\xc3\x85"])
 
 
 class SplitOutputTest(unittest.TestCase):
@@ -456,6 +480,79 @@ class ErrorRunTest(unittest.TestCase):
         run = results.error_run("gnucobol", error)
         self.assertEqual(run["error"], error)
         self.assertIsNot(run["error"], error)
+
+
+class DecodeFieldTest(unittest.TestCase):
+    def test_valid_utf8_is_read_as_utf8(self):
+        self.assertEqual(results.decode_field("MUÑOZ".encode("utf-8").ljust(60).decode("latin-1")).rstrip(),
+                         "MUÑOZ")
+
+    def test_bytes_that_are_not_utf8_are_read_as_latin1(self):
+        self.assertEqual(results.decode_field("MUÑOZ".encode("latin-1").ljust(60).decode("latin-1")).rstrip(),
+                         "MUÑOZ")
+
+    def test_a_character_cut_at_the_end_of_a_full_field_is_dropped(self):
+        field = ("A" * 59 + "Ñ").encode("utf-8")[:60]
+        self.assertEqual(results.decode_field(field.decode("latin-1")), "A" * 59)
+
+    def test_a_cut_character_of_four_bytes_is_dropped_too(self):
+        field = ("A" * 57 + "😀").encode("utf-8")[:60]
+        self.assertEqual(results.decode_field(field.decode("latin-1")), "A" * 57)
+
+    def test_a_latin1_byte_before_the_padding_is_kept(self):
+        # C9 ("É" in Latin-1) also starts a UTF-8 character, but a space follows it
+        field = "CAFÉ".encode("latin-1").ljust(60)
+        self.assertEqual(results.decode_field(field.decode("latin-1")).rstrip(), "CAFÉ")
+
+    def test_text_that_is_already_decoded_is_left_as_is(self):
+        self.assertEqual(results.decode_field("Ωμέγα"), "Ωμέγα")
+
+    def test_field_text_drops_only_the_padding(self):
+        self.assertEqual(results.field_text("  voilà  ".encode("utf-8").decode("latin-1")), "voilà")
+
+
+class NonAsciiRecordsTest(unittest.TestCase):
+    RECORDS = ["T|TSTENC",
+               utf8_assert("C", 0, "CASE", "señal ñandú"),
+               utf8_assert("F", 1, "EQ", "MUÑOS", "MUÑOZ", "EXPECT WS-NAME TO BE 'MUÑOS'"),
+               utf8_assert("F", 2, "EQ", "voilà", "ÅSA", "EXPECT WS-WORD TO BE 'voilà'"),
+               "E|TSTENC"]
+
+    def setUp(self):
+        self.case = parse_results(results.trim(self.RECORDS))[0]["cases"][0]
+
+    def test_the_name_of_a_case_is_decoded(self):
+        self.assertEqual(self.case["name"], "señal ñandú")
+
+    def test_expected_actual_and_message_are_decoded(self):
+        found = self.case["asserts"][0]
+        self.assertEqual((found["exp"], found["act"], found["msg"]),
+                         ("MUÑOS", "MUÑOZ", "EXPECT WS-NAME TO BE 'MUÑOS'"))
+
+    def test_characters_whose_bytes_python_takes_for_white_space_are_kept(self):
+        found = self.case["asserts"][1]
+        self.assertEqual((found["exp"], found["act"], found["msg"]),
+                         ("voilà", "ÅSA", "EXPECT WS-WORD TO BE 'voilà'"))
+
+    def test_a_message_cut_at_the_end_of_the_record_loses_the_cut_character(self):
+        # the message has 59 bytes in a record of 200: the "Ñ" on the bytes 59
+        # and 60 loses its second byte
+        message = "EXPECT WS-NAME TO BE '" + "A" * 36 + "Ñ'"
+        record = utf8_assert("F", 1, "EQ", "A", "B", message)[:200]
+        found = parse_results(results.trim(["T|TSTENC", record]))[0]["cases"][0]["asserts"][0]
+        self.assertEqual(found["msg"], message[:-2])
+
+    def test_the_kind_of_a_case_with_such_a_name_is_found(self):
+        gen = Generated(suites=[SuiteRef("TSTENC", "tests/ENC.cblt", "")],
+                        case_kinds={("TSTENC", "señal ñandú"): ("internal", [])})
+        run = build_run(gen, parse_results(results.trim(self.RECORDS)), {}, 0, self.RECORDS, "gnucobol")
+        self.assertEqual(run["suites"][0]["cases"][0]["kind"], "internal")
+
+
+class DecodeLinesTest(unittest.TestCase):
+    def test_each_line_is_utf8_or_latin1_on_its_own(self):
+        data = "CBLT-C|señal\n".encode("utf-8") + "MUÑOZ\n".encode("latin-1")
+        self.assertEqual(results.decode_lines(data), "CBLT-C|señal\nMUÑOZ\n")
 
 
 class ReasonTextTest(unittest.TestCase):

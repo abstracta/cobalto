@@ -1,7 +1,8 @@
 """Unit tests for cobalto.commands: what 'test' and 'report' leave in build/
-when they stop with an error before compiling or reading anything, and the
-errors of 'debug' before it compiles. The compile-and-run cycle needs a
-COBOL compiler and is covered by tests/cli/selftest.py."""
+when they stop with an error before compiling or reading anything, how
+'report' reads text outside ASCII, and the errors of 'debug' before it
+compiles. The compile-and-run cycle needs a COBOL compiler and is covered by
+tests/cli/selftest.py."""
 import argparse
 import contextlib
 import io
@@ -103,6 +104,49 @@ class ErrorReportsTest(TempDirTestCase):
         self.assertEqual((run["ok"], run["profile"], run["error"]["code"]), (False, None, "CBLT-E106"))
         self.assertIn('<error message="CBLT-E106: manifest', self.read("junit.xml"))
         self.assertEqual([self.read(n) for n in COVERAGE], [OLD] * len(COVERAGE))
+
+
+class ReportOutsideAsciiTest(TempDirTestCase):
+    """report on a results file and a screen returned by hand, with a test
+    case name and values saved as UTF-8 by the program."""
+
+    def setUp(self):
+        super().setUp()
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+        self.write("cblt.json", json.dumps({}))
+        self.write(os.path.join("build", "remote", "cblt-manifest.json"), json.dumps({
+            "schema": 1, "cobalto": "0", "profile": "gnucobol", "results_format": "lines",
+            "suites": [["TSTENC", os.path.join("tests", "ENC.cblt"), "Outside ASCII"]], "inprog": {},
+            "case_kinds": [["TSTENC", "señal", "interface", []]], "left_out": []}))
+
+        def field(text):
+            return text.encode("utf-8").ljust(60)
+
+        failed = b"A|F|00001|EQ      |" + field("MUÑOS") + b"|" + field("MUÑOZ") + b"|" + \
+            "EXPECT WS-NAME TO BE 'MUÑOS'".encode("utf-8")
+        with open(os.path.join(self.tmp, "returned.dat"), "wb") as fh:
+            fh.write(b"\r\n".join([b"T|TSTENC", b"A|C|00000|CASE    |" + field("señal") + b"|" + field("") + b"|",
+                                    failed, b"E|TSTENC|00001|00001", b"S|00001|00001|00001"]) + b"\r\n")
+        with open(os.path.join(self.tmp, "screen.txt"), "wb") as fh:
+            fh.write("CBLT-T|TSTENC\nCBLT-C|señal\nnombre: MUÑOZ\n".encode("utf-8")
+                     + "apellido: PEÑA\n".encode("latin-1") + b"CBLT-RUN-OK\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            cmd_report(argparse.Namespace(config="cblt.json", manifest=None, results="returned.dat",
+                                          output="screen.txt", verbose=False))
+        with open(os.path.join(self.tmp, "build", "results.json"), encoding="utf-8") as fh:
+            self.case = json.load(fh)["suites"][0]["cases"][0]
+
+    def test_the_name_and_the_values_are_decoded(self):
+        found = self.case["asserts"][0]
+        self.assertEqual((self.case["name"], found["expected"], found["actual"], found["message"]),
+                         ("señal", "MUÑOS", "MUÑOZ", "EXPECT WS-NAME TO BE 'MUÑOS'"))
+
+    def test_the_case_keeps_its_kind_and_its_screen_output(self):
+        # each line of the screen is UTF-8 or Latin-1 on its own
+        self.assertEqual((self.case["kind"], self.case["output"]),
+                         ("interface", ["nombre: MUÑOZ", "apellido: PEÑA"]))
 
 
 class DebugSuiteLeftOutTest(TempDirTestCase):

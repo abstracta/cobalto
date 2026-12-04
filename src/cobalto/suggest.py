@@ -30,6 +30,7 @@ import subprocess
 import urllib.error
 import urllib.request
 
+from .cobolgen import cut, width
 from .messages import CobaltoError
 
 API_URL = "https://api.anthropic.com/v1/messages"
@@ -351,7 +352,7 @@ def extract_suite(text, suite_id):
 
 
 def lint_suite(text):
-    long_lines = [i for i, l in enumerate(text.splitlines(), 1) if len(l) > MAX_WIDTH]
+    long_lines = [i for i, l in enumerate(text.splitlines(), 1) if width(l) > MAX_WIDTH]
     if long_lines:
         return (f"{len(long_lines)} line(s) go past column {MAX_WIDTH} and the compiler would "
                 f"truncate them: {', '.join(str(x) for x in long_lines[:10])}. Split them.")
@@ -422,8 +423,9 @@ def fill_expected(suite_text, run):
     for l in lines:
         m = re.match(r"^\s*TESTCASE\s+(.*)$", l, re.I)
         if m:
-            cur_case = m.group(1).strip().strip("'\"")[:60]
-        key = (cur_case, l.strip()[:60]) if cur_case and re.match(r"^\s*EXPECT\s", l, re.I) else None
+            # cut the way the generated code cuts them, in bytes (dsl.py)
+            cur_case = cut(m.group(1).strip().strip("'\""), 60)
+        key = (cur_case, cut(l.strip(), 60)) if cur_case and re.match(r"^\s*EXPECT\s", l, re.I) else None
         if key in fails and used.get(key, 0) < len(fails[key]):
             kind, act = fails[key][used.get(key, 0)]
             used[key] = used.get(key, 0) + 1
@@ -435,12 +437,12 @@ def fill_expected(suite_text, run):
                 old = ms.group(2).upper()
                 if old in ("TRUE", "FALSE"):
                     new = f"{ms.group(1)}{'FALSE' if old == 'TRUE' else 'TRUE'}"
-                elif len(act.rstrip()) < 60:
+                elif width(act.rstrip()) < 60:
                     val = act.rstrip()
                     new = f"{ms.group(1)}SPACES" if not val else f"{ms.group(1)}'{val.replace(chr(39), chr(39) * 2)}'"
-            if new and len(new) <= MAX_WIDTH:
+            if new and width(new) <= MAX_WIDTH:
                 old_val = (mn or ms).group(2)
-                out.append(("      * REVIEW: original expected value " + old_val)[:MAX_WIDTH])
+                out.append(cut("      * REVIEW: original expected value " + old_val, MAX_WIDTH))
                 out.append("      * (replaced by the value the program produces)")
                 out.append(new)
                 done += 1
