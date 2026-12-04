@@ -54,7 +54,8 @@ These are the constraints that keep Cobalto portable. Each one has a reason in t
 - **The CLI uses only the Python standard library**, and runs on Python 3.9. It has to work on a machine with nothing but Python.
 - **The COBOL core is standard COBOL 85 in fixed format.** `tests/dialects/` checks it, and everything Cobalto generates, against eight dialect configurations of GnuCOBOL. A change to the core also has to be verified again on every compiler listed as verified, which nobody can do alone, so open an issue to discuss it before writing it.
 - **Generated COBOL is plain COBOL 85**, in fixed format, with no line past column 72. In the core and in generated COBOL, a comment is a line with `*>` in column 7: a comment line in fixed format and a comment in free format, so both can go into the in-program copy of a free-format program.
-- **Every message has a code.** A new error or warning goes in the catalog in `src/cobalto/messages.py`, gets a scenario in `tests/cli/selftest.py`, and is listed in the reference.
+- **Columns and lengths are counted in bytes, and a source keeps its bytes.** A compiler cuts a fixed-format line at its 72nd byte, and a program may be saved in a code page other than UTF-8. `src/cobalto/cobolgen.py` has the functions that measure and cut generated COBOL in bytes and that read a program so that every byte reaches its copy; `results.decode_output` decodes what a compiler or a program printed. Use them instead of `len()`, a slice, or a file opened with `errors="replace"`.
+- **Every message has a code.** A new error or warning goes in the catalog in `src/cobalto/messages.py`, gets a scenario in `tests/cli/selftest.py`, and is listed in the reference. The first digit of a code is its area: 1 for the project, the profile and the host, 2 for the DSL and the build, 3 for the run and its results, 4 for in-program mode, 5 for `debug`, 6 for `suggest`. A new code takes the next free number in its area, and a code is never reused or renumbered.
 - **Outputs that other programs read are contracts**: the `--json` outputs, `results.json`, JUnit properties and the files in `build/`. Adding a field is fine. Changing or removing one means a new `schema` version.
 - **The documentation says only what has been verified**, with the version of the compiler and the platform. "Should work" is written as "not verified".
 - **Never a silent pass.** When Cobalto cannot check something faithfully, it reports an error or a warning.
@@ -62,11 +63,22 @@ These are the constraints that keep Cobalto portable. Each one has a reason in t
 
 A change comes with its tests: a unit test for the module it touches, a scenario if it changes what the CLI prints or returns, and unit tests for the modules of the extension that do not depend on VS Code. If it changes what the example project produces on purpose, record the new outcome with `python3 tests/examples/selftest.py --update` and read the diff before committing it.
 
+A change also comes with its documentation:
+
+- An entry in [CHANGELOG.md](CHANGELOG.md), in the section headed `Unreleased`, if it changes the CLI, the suite language, the COBOL core, the built-in profiles or the files the CLI writes. It says what a user sees: the behavior before, the behavior now, and the issue it closes. A change to the extension goes in [its own changelog](vscode-cobalto/CHANGELOG.md).
+- [docs/reference.md](docs/reference.md) for anything a user can type, read or configure, and [docs/design.md](docs/design.md) when a mechanism changes.
+- The skill in [.claude/skills/cobalto/](.claude/skills/cobalto/) when the suite language, a command or a message that an agent acts on changes. It is copied into other projects, and agents write suites from it.
+- The roadmap table of the [README](README.md) when the change moves one of its rows.
+
+The version number, the date of a changelog section and the tags belong to a release, not to a change: see "Releasing" below.
+
 ## Pull requests
 
-- One topic per pull request.
+- Changes reach `main` through a pull request. Name the branch `<type>/<short-description>`, in lowercase with hyphens, with the issue number first when there is one: `fix/52-non-ascii-reports`, `feature/batch-step-fixtures`, `docs/46-batch-scope`. The types are `feature`, `fix`, `chore`, `docs`, `refactor` and `test`.
+- One topic per pull request. A defect found on the way that is not part of the topic gets an issue of its own.
+- The title of a commit is an imperative sentence that says what Cobalto does after it, such as "Count the columns of a fixed-format line in bytes in the parser and pad80". The body says what happened before, what happens now and why.
 - Say what you verified and how: which layers you ran, with which compiler and version. If something could not be verified, say that too.
-- CI runs the test layers on Linux, and the lint, unit tests and packaging of the extension. It has to pass. The test layers run on macOS only for release tags.
+- CI runs the test layers on Linux, and the lint, unit tests and packaging of the extension. It has to pass. The test layers run on macOS only for release tags. On Linux, CI uses GnuCOBOL 3.1.2, the `gnucobol3` package of Ubuntu 24.04, while Homebrew installs 3.2: a change that passes on your machine can fail there.
 
 ## Releasing
 
