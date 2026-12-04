@@ -6,7 +6,7 @@ import re
 from . import coverage as covmod
 from . import inprog
 from .cobolgen import open_source
-from .cobparse import Line, classify, detect_format, fixed_code, has_exec_sql, tokenize
+from .cobparse import Line, classify, detect_format, fixed_columns, has_exec_sql, tokenize
 from .config import EXEC_SQL_MODES, copy_dirs_of
 from .driver import driver_source
 from .dsl import QUOTED, DslError, gen_suite, mentions_return_code, parse_dsl
@@ -45,9 +45,10 @@ def sources_use_return_code(files):
         for line in lines:
             if fixed:
                 line = line.expandtabs(8)
-                if len(line) > 6 and line[6] in "*/":
+                c7, c8, c73 = fixed_columns(line)   # columns 7, 8 and 73, counted in bytes
+                if line[c7:c7 + 1] in ("*", "/"):
                     continue                    # fixed-format comment line
-                line = fixed_code(line)         # without the sequence and identification areas
+                line = line[c8:c73]             # without the sequence and identification areas
             line = line.split("*>", 1)[0]
             if mentions_return_code(line):
                 return True

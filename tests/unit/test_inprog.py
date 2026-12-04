@@ -813,6 +813,58 @@ class CommentBoxesTest(TempDirTestCase):
 
 
 
+class SequenceAreaOutsideAsciiTest(TempDirTestCase):
+    """A sequence area with a character outside ASCII: AÑO26 takes the six
+    bytes of columns 1-6, and the compiler counts the columns of the rest
+    of the line from there. The GOBACK that follows each statement is
+    rewritten, so the copy emits the statement itself instead of the line."""
+
+    PROGRAM = "\n".join([
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. SEQPROG.",
+        "       DATA DIVISION.",
+        "       WORKING-STORAGE SECTION.",
+        "       01  WS-A                      PIC 9 VALUE 0.",
+        "       PROCEDURE DIVISION.",
+        "       MAIN-PARA.",
+        "AÑO26*    ADD 5 TO WS-A GOBACK.",
+        "AÑO26     ADD 1 TO WS-A GOBACK.",
+        ""])
+
+    def copies(self):
+        """The lines of the in-program copy, without and with coverage, and
+        of the instrumented copy."""
+        prog = self.write("SEQPROG.cbl", self.PROGRAM)
+        suite = parse_dsl(self.write("SEQ.cblt", fixed("""
+            TESTSUITE TSTSEQ 'Sequence area'
+            PROGRAM SEQPROG
+
+            TESTCASE 'one addition'
+                PERFORM MAIN-PARA
+                EXPECT WS-A TO BE NUMERIC 1
+        """)))
+        out = {}
+        for with_coverage in (False, True):
+            w, _ = inprog.generate(suite, prog, [], with_coverage=with_coverage)
+            out[f"in-program, coverage {with_coverage}"] = w.lines
+        w, _ = inprog.generate_coverage(prog, [])
+        out["instrumented"] = w.lines
+        return out
+
+    def test_a_statement_keeps_its_column_in_bytes(self):
+        self.assertEqual(width("AÑO26     "), 11)
+        for name, lines in self.copies().items():
+            with self.subTest(copy=name):
+                adds = [line for line in lines if "ADD 1 TO WS-A" in line]
+                self.assertEqual([width(line[:line.index("ADD")]) + 1 for line in adds], [12])
+
+    def test_a_comment_after_the_sequence_area_stays_a_comment(self):
+        for name, lines in self.copies().items():
+            with self.subTest(copy=name):
+                found = [line.encode("utf-8")[6:7] for line in lines if "ADD 5 TO WS-A" in line]
+                self.assertEqual(found, [b"*"])
+
+
 class SourceNotUtf8Test(TempDirTestCase):
     """A program saved in Latin-1: its in-program copy and its instrumented
     copy hold the bytes of the program, not the replacement character."""

@@ -443,6 +443,11 @@ class Generator:
         first = self.p.first_tok_of_line.get(tok.line)
         if first is not None:
             col = self.p.tokens[first].col
+        ln = self.p.line_by_no.get(tok.line)
+        if ln is not None:
+            # token columns are positions in the text; the compiler counts
+            # bytes, and a sequence area outside ASCII takes more than six
+            col = width(ln.text[:col - 1]) + 1
         if self.p.fmt == "fixed":
             col = max(col, 8)
         return " " * (col - 1 + (4 if mid else 0))

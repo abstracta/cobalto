@@ -105,6 +105,15 @@ class SourcesUseReturnCodeTest(TempDirTestCase):
         self.assertEqual(width(line), 78)
         self.assertFalse(sources_use_return_code([self.source("A.cbl", "       PROCEDURE DIVISION.", line)]))
 
+    def test_the_indicator_after_a_sequence_area_outside_ascii(self):
+        # AÑO26 takes columns 1-6, six bytes, so the asterisk is in column 7
+        self.assertFalse(sources_use_return_code([
+            self.source("A.cbl", "       PROCEDURE DIVISION.", "AÑO26*    MOVE 12 TO RETURN-CODE", "           GOBACK."),
+        ]))
+        self.assertTrue(sources_use_return_code([
+            self.source("B.cbl", "       PROCEDURE DIVISION.", "AÑO26     MOVE 12 TO RETURN-CODE", "           GOBACK."),
+        ]))
+
     def test_no_sources(self):
         self.assertFalse(sources_use_return_code([]))
 
