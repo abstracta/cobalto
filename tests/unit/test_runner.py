@@ -93,6 +93,25 @@ class ShTest(unittest.TestCase):
         self.assertIn("on-stdout", console.getvalue())
         self.assertIn("on-stderr", console.getvalue())
 
+    # printf with octal escapes: the printf of dash, the /bin/sh of Linux,
+    # has no \x. \321 is the byte D1, the Latin-1 "Ñ"; \303\221 is its UTF-8.
+
+    def test_bytes_of_a_latin1_program_read_as_its_characters(self):
+        r = sh(r"printf 'name: MU\321OZ\n'; printf 'A\321O\n' >&2", "run", False, capture=True)
+        self.assertEqual((r.stdout, r.stderr), ("name: MUÑOZ\n", "AÑO\n"))
+
+    def test_each_line_is_utf8_or_latin1_on_its_own(self):
+        r = sh(r"printf 'CBLT-C|se\303\261al\nMU\321OZ\n'", "run", False, capture=True)
+        self.assertEqual(r.stdout, "CBLT-C|señal\nMUÑOZ\n")
+
+    def test_crlf_and_a_lone_cr_end_a_line_as_before(self):
+        r = sh(r"printf 'MU\321OZ\r\nfirst\rsecond\r\n'", "run", False, capture=True)
+        self.assertEqual(r.stdout, "MUÑOZ\nfirst\nsecond\n")
+
+    def test_merged_streams_are_decoded_too(self):
+        r = sh(r"printf 'A\321O\n' >&2", "compile", False, capture=True, merge=True)
+        self.assertEqual((r.stdout, r.stderr), ("AÑO\n", ""))
+
 
 class CompileStepTest(unittest.TestCase):
     """A compiler that reports on standard output, with a notice on
@@ -130,6 +149,13 @@ class CompileStepTest(unittest.TestCase):
         r = compile_step({"compile": "echo fine"}, {}, LINEMAPS, False)
         self.assertEqual((r.returncode, r.stdout), (0, "fine\n"))
 
+    def test_a_compiler_message_that_quotes_a_latin1_name_reads_as_written(self):
+        prof = {"compile": "printf \"build/TSTCALC.cbl:2: error: 'WS-A\\321O' is not defined\\n\"; exit 1"}
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(CobaltoError) as e:
+                compile_step(prof, {}, LINEMAPS, False)
+        self.assertEqual(e.exception.as_json()["details"][0]["message"], "'WS-AÑO' is not defined")
+
 
 class RunLocalTest(unittest.TestCase):
     def test_a_failed_build_raises_e202_with_the_details(self):
@@ -141,6 +167,18 @@ class RunLocalTest(unittest.TestCase):
         self.assertEqual(e.exception.code, "E202")
         self.assertEqual(e.exception.message, "the build failed (exit 3)")
         self.assertEqual(e.exception.as_json()["details"][0]["file"], "tests/CALC.cblt")
+
+    def test_the_output_of_a_latin1_program_goes_to_its_case_as_written(self):
+        """The run step of a program saved in Latin-1: its DISPLAY lines
+        and its standard error keep their characters, with no U+FFFD."""
+        prof = {"compile": "true", "results_path": os.path.join("build", "no-such-results.dat"),
+                "run": r"printf 'CBLT-T|TSTNAME\nCBLT-C|the name\nname: MU\321OZ\nwait\205 done\n';"
+                       r" printf 'A\321O\n' >&2"}
+        a = argparse.Namespace(verbose=False, no_run=False)
+        _, outputs, rc = run_local(prof, a, {}, LINEMAPS)
+        self.assertEqual(rc, 0)
+        self.assertEqual(outputs[("TSTNAME", "the name")], ["name: MUÑOZ", "wait\x85 done"])
+        self.assertEqual(outputs[("__stderr__", None)], ["AÑO"])
 
 
 if __name__ == "__main__":
