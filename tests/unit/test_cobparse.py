@@ -19,8 +19,9 @@ def card(code, indicator=" ", sequence="", identification=""):
     """One fixed-format line from its areas: sequence (columns 1-6),
     indicator (7), code (8-72, given relative to column 8) and
     identification (73-80). Columns are bytes, as the compiler counts
-    them: the code is padded to its 72nd byte."""
-    line = sequence.ljust(6)[:6] + indicator + code
+    them: the sequence is padded to its 6th byte, and the code to its
+    72nd."""
+    line = sequence + " " * (6 - width(sequence)) + indicator + code
     if identification:
         line += " " * (72 - width(line)) + identification
     return line
@@ -161,6 +162,16 @@ class FixedFormatTest(TempDirTestCase):
         found = [line[t.col - 1:t.end_col] for t in prog.tokens if t.line == 9]
         self.assertEqual(found, ["MOVE", '"ÑANDÚ"', "TO", "WS-MSG"])
 
+    def test_sequence_area_outside_ascii_takes_its_bytes(self):
+        prog = self.parse_cards([card("MAIN-PARA.", sequence="AÑO26"),
+                                 card("    ADD 1 TO WS-TOTAL.", sequence="AÑO26"),
+                                 card("    ADD 5 TO WS-TOTAL.", indicator="*", sequence="AÑO26"),
+                                 card("    GOBACK.", sequence="AÑO26")], head=self.HEAD[:-1])
+        self.assertEqual(names(prog.paragraphs), ["MAIN-PARA"])
+        self.assertEqual(verbs(prog), ["ADD", "GOBACK"])
+        found = [(prog.line_by_no[t.line].text[t.col - 1:t.end_col], t.text) for t in prog.tokens if t.line > 7]
+        self.assertEqual([text for text, _ in found], [token for _, token in found])
+
     def test_physical_lines_keep_their_number_and_kind(self):
         prog = self.parse_cards([card(" a note", indicator="*"), "",
                                  card('    MOVE "ab'), card('    "cd" TO WS-MSG.', indicator="-")])
@@ -187,6 +198,25 @@ class ClassifyTest(unittest.TestCase):
         # its first byte is in column 72 and its second in column 73
         raw = " " * 7 + "X" * 64 + "Ñ" + "ABCDEFG"
         self.assertEqual(cobparse.classify(raw, "fixed"), ("code", "X" * 64, 8))
+
+    def test_sequence_area_is_counted_in_bytes(self):
+        # GnuCOBOL 3.2 reads the indicator at the 7th byte: AÑO26 takes the
+        # six bytes of the sequence area, so the asterisk makes a comment
+        self.assertEqual(width("AÑO26"), 6)
+        self.assertEqual(cobparse.classify("AÑO26*    ADD 5 TO WS-A", "fixed")[0], "comment")
+
+    def test_code_area_starts_at_the_8th_byte(self):
+        # a name in Area A after a sequence area outside ASCII: the code
+        # column is a position in the text, 7 here, so tokens index the line
+        self.assertEqual(cobparse.classify("AÑO26 MAIN-PARA.", "fixed"), ("code", "MAIN-PARA.", 7))
+
+    def test_the_character_that_holds_the_7th_byte_is_the_indicator(self):
+        # the compiler rejects it (invalid indicator), and so it is read like
+        # any other indicator that is not one of COBOL's: as code
+        for raw, expected in (("AAAAAÑ    DISPLAY 'D'", ("code", "    DISPLAY 'D'", 7)),
+                              ("AAAAAAÑ   DISPLAY 'E'", ("code", "   DISPLAY 'E'", 8))):
+            with self.subTest(raw=raw):
+                self.assertEqual(cobparse.classify(raw, "fixed"), expected)
 
     def test_line_shorter_than_the_indicator_is_blank(self):
         self.assertEqual(cobparse.classify("00010", "fixed")[0], "blank")

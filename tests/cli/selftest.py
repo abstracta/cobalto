@@ -556,6 +556,49 @@ def columns_bytes(p):
     p.write("tests/IDAREA.cblt", IDAREA_SUITE)
 
 
+# AÑO26 marks each line of the change in the sequence area: six bytes in five
+# characters, so the indicator is the 6th character and Area A starts at the 7th.
+SEQAREA = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SEQAREA.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-A                      PIC 9 VALUE 0.
+       PROCEDURE DIVISION.
+AÑO26 MAIN-PARA.
+AÑO26     PERFORM ADD-PARA
+AÑO26     STOP RUN.
+AÑO26 ADD-PARA.
+AÑO26*    ADD 5 TO WS-A STOP RUN.
+AÑO26     ADD 1 TO WS-A.
+"""
+
+SEQAREA_SUITE = """\
+       TESTSUITE TSTSEQ 'sequence area outside ASCII'
+       PROGRAM SEQAREA
+
+       TESTCASE 'the program adds one'
+           RUN
+           EXPECT WS-A TO BE NUMERIC 1
+
+       TESTCASE 'the paragraph adds one'
+           MOVE 0 TO WS-A
+           PERFORM ADD-PARA
+           EXPECT WS-A TO BE NUMERIC 1
+"""
+
+
+@scenario("SEQUENCE-BYTES", "in-program mode reads columns 1-7 of a fixed-format line in bytes: after a "
+                            "sequence area outside ASCII, a name in Area A and a comment line are read as the "
+                            "compiler reads them",
+          rc=0, expect=("Cases: 2  Asserts: 2  Failures: 0  Skipped: 0  Errors: 0",),
+          absent=("CBLT-E", "CBLT-W"))
+def sequence_bytes(p):
+    assert len("AÑO26".encode("utf-8")) == 6
+    p.write("src/SEQAREA.cbl", SEQAREA)
+    p.write("tests/SEQAREA.cblt", SEQAREA_SUITE)
+
+
 # A program saved in Latin-1: the Ñ is the byte D1. Its suites expect only
 # ASCII, and pass only if the copies keep that byte: read as the replacement
 # character, the Ñ takes 3 bytes, WS-NAME holds "MU" and 3 bytes, and the
