@@ -2,13 +2,15 @@
 
   python3 -m cobalto.pad80 FILE... --out DIR [--upper] [--ext .CBL]
 
-Each line ends up exactly 80 characters long (padded with spaces on the
+Each line ends up exactly 80 columns long (padded with spaces on the
 right), with no tabs, no previous trailing spaces, terminated by LF. VSI
 COBOL with /ANSI_FORMAT reads 80-column "cards": 1-6 sequence, 7
 indicator, 8-72 code, 73-80 identification. A line longer than 80
 columns is an error (code would be lost); text in 73-80 only warns
-because the compiler ignores it. No dependencies: the Cobalto CLI uses
-it, and it can also be run by hand on a kit.
+because the compiler ignores it. A compiler counts columns in bytes, and
+the file is written in UTF-8, so a column here is a byte of the line in
+UTF-8: a character outside ASCII takes two or more. No dependencies: the
+Cobalto CLI uses it, and it can also be run by hand on a kit.
 """
 import argparse, os, sys
 
@@ -17,16 +19,23 @@ class Pad80Error(Exception):
     pass
 
 
+def columns(line):
+    """The columns a line takes: its bytes in UTF-8 (cobolgen.width, kept
+    here so that this module stands alone)."""
+    return len(line.encode("utf-8"))
+
+
 def pad80_text(text, name="?", width=80):
     """Returns (converted_text, warnings)."""
     out, warns = [], []
     for n, line in enumerate(text.splitlines(), 1):
         line = line.expandtabs(8).rstrip()
-        if len(line) > width:
-            raise Pad80Error(f"{name}:{n}: {len(line)} columns, maximum {width}")
-        if len(line) > 72:
+        size = columns(line)
+        if size > width:
+            raise Pad80Error(f"{name}:{n}: {size} columns, maximum {width}")
+        if size > 72:
             warns.append(f"{name}:{n}: text in columns 73-{width}, the compiler ignores it")
-        out.append(line.ljust(width))
+        out.append(line + " " * (width - size))
     return "\n".join(out) + "\n", warns
 
 

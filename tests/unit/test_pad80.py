@@ -10,6 +10,7 @@ import support  # noqa: F401  (puts src/ on sys.path)
 from support import TempDirTestCase
 
 from cobalto import pad80
+from cobalto.cobolgen import width as columns
 from cobalto.pad80 import Pad80Error, pad80_file, pad80_text
 
 SOURCE = ("       IDENTIFICATION DIVISION.\n"
@@ -78,6 +79,29 @@ class Pad80TextTest(unittest.TestCase):
         message = str(caught.exception)
         self.assertTrue(message.startswith("src/CARDS.cbl:2:"))
         self.assertIn("81 columns", message)
+
+    def test_columns_are_counted_in_bytes(self):
+        # the compiler counts the columns of a line in bytes, and Ñ takes
+        # two in UTF-8: these 72 characters are 76 columns
+        line = "      * AÑO ÑOÑO ÑU".ljust(72, "X")
+        self.assertEqual((len(line), columns(line)), (72, 76))
+        _, warnings = pad80_text(line + "\n", "src/CARDS.cbl")
+        self.assertEqual(warnings, ["src/CARDS.cbl:1: text in columns 73-80, the compiler ignores it"])
+
+    def test_text_outside_ascii_is_padded_to_80_bytes(self):
+        text, _ = pad80_text("      * AÑO ÑANDÚ\n       GOBACK.\n")
+        self.assertEqual([columns(line) for line in text.split("\n")[:-1]], [80, 80])
+        self.assertEqual(text.splitlines()[0].rstrip(), "      * AÑO ÑANDÚ")
+
+    def test_line_of_80_bytes_with_text_outside_ascii_is_accepted(self):
+        line = "Ñ" * 4 + "X" * 72
+        text, _ = pad80_text(line + "\n")
+        self.assertEqual(text, line + "\n")
+
+    def test_line_of_78_characters_and_82_bytes_is_an_error(self):
+        with self.assertRaises(Pad80Error) as caught:
+            pad80_text("Ñ" * 4 + "X" * 74 + "\n", "src/CARDS.cbl")
+        self.assertIn("src/CARDS.cbl:1: 82 columns, maximum 80", str(caught.exception))
 
     def test_width_can_be_changed(self):
         text, _ = pad80_text("       GOBACK.\n", width=132)

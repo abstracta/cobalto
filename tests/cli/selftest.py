@@ -508,6 +508,51 @@ def encoding(p):
         failure.get("message")
 
 
+
+def to_column_72(code):
+    """code padded with spaces up to column 72, counted in bytes as the
+    compiler counts columns: a character outside ASCII takes two or more."""
+    return code + " " * (72 - len(code.encode("utf-8")))
+
+
+# The MOVE takes 72 bytes in 64 characters, so STOP RUN is in columns 73-80,
+# which the compiler ignores; read by character, it was the 65th to 72nd.
+IDAREA_MOVE = to_column_72('           MOVE "AÑO, ÑANDÚ, ÑOÑO, ÑU, ÑÑ" TO WS-NAME') + "STOP RUN"
+IDAREA = f"""\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. IDAREA.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-NAME                   PIC X(32).
+       01  WS-COUNT                  PIC 9(3) VALUE 0.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+{IDAREA_MOVE}
+           ADD 1 TO WS-COUNT
+           STOP RUN.
+       END PROGRAM IDAREA.
+"""
+
+IDAREA_SUITE = """\
+       TESTSUITE TSTIDA 'identification area'
+       PROGRAM IDAREA
+
+       TESTCASE 'columns 73-80 after text outside ASCII'
+           RUN
+           EXPECT WS-NAME TO BE 'AÑO, ÑANDÚ, ÑOÑO, ÑU, ÑÑ'
+           EXPECT WS-COUNT TO BE NUMERIC 1
+"""
+
+
+@scenario("COLUMNS-BYTES", "in-program mode reads the code area of a fixed-format line up to its 72nd byte: "
+                           "text in columns 73-80 after characters outside ASCII is not code",
+          rc=0, expect=("Cases: 1  Asserts: 2  Failures: 0  Skipped: 0  Errors: 0",),
+          absent=("CBLT-E", "CBLT-W"))
+def columns_bytes(p):
+    p.write("src/IDAREA.cbl", IDAREA)
+    p.write("tests/IDAREA.cblt", IDAREA_SUITE)
+
+
 # --- structured output: --json, results.json, --version ---------------------
 @scenario("JSON", "test --json: the run model on standard output, equal to build/results.json",
           args=("test", "--json"), rc=1,
@@ -1161,6 +1206,18 @@ def e203(p):
 def w303(p):
     base_project(p)
     p.write("src/CALC.cbl", CALC.replace("           ADD 1 TO WS-COUNT.\n", long_line(78)))
+
+
+@scenario("W303-BYTES", "columns 73-80 are counted in bytes: a comment line of 72 characters and 76 bytes "
+                        "warns, and the build still passes", args=("test", "--profile", "remote-sim"), rc=0,
+          expect=("CBLT-W303", "src/CALC.cbl:20: text in columns 73-80",
+                  "Cases: 1  Asserts: 1  Failures: 0"),
+          absent=("CBLT-E",))
+def w303_bytes(p):
+    base_project(p)
+    comment = "      * " + "AÑO ÑOÑO ÑU".ljust(64, "-")
+    assert (len(comment), len(comment.encode("utf-8"))) == (72, 76)
+    p.write("src/CALC.cbl", CALC.replace("       0000-MAIN.\n", comment + "\n       0000-MAIN.\n"))
 
 
 # --- E3xx / W30x: execution ----------------------------------------------

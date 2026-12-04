@@ -17,6 +17,7 @@ from support import TempDirTestCase, fixed
 
 from cobalto import build
 from cobalto.build import sources_use_return_code
+from cobalto.cobolgen import width
 from cobalto.config import load_config
 from cobalto.dsl import parse_dsl
 
@@ -87,6 +88,14 @@ class SourcesUseReturnCodeTest(TempDirTestCase):
                         "      *    GOBACK RETURNING 4",
                         "           GOBACK. RETURNING-PARA."),
         ]))
+
+    def test_the_identification_area_after_text_outside_ascii_does_not_count(self):
+        # six Ñ take two bytes each: GIVING is in columns 73-78, which the
+        # compiler ignores, so the GOBACK gives nothing back
+        code = '           DISPLAY "ÑÑÑÑÑÑ" GOBACK'
+        line = code + " " * (72 - width(code)) + "GIVING"
+        self.assertEqual(width(line), 78)
+        self.assertFalse(sources_use_return_code([self.source("A.cbl", "       PROCEDURE DIVISION.", line)]))
 
     def test_no_sources(self):
         self.assertFalse(sources_use_return_code([]))
