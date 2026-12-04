@@ -9,7 +9,7 @@ Instructions for coding agents that work on Cobalto itself. To use Cobalto from 
 - [src/cobalto/](src/cobalto/): the CLI, a Python package. The module map is in the [reference](docs/reference.md#source-layout). It also holds the COBOL core (`lib/`) and the built-in profiles (`profiles/`).
 - [vscode-cobalto/](vscode-cobalto/): the VS Code extension, in TypeScript. Its [DEVELOPMENT.md](vscode-cobalto/DEVELOPMENT.md) covers its build and checks.
 - [tests/](tests/): Cobalto's own tests.
-- [examples/](examples/): the example project, eight synthetic programs and their suites.
+- [examples/](examples/): the example project, eight synthetic programs and their suites, and in `batch-step/` a second project, a batch step with embedded SQL.
 - [docs/](docs/): the reference, the design document and the guides.
 
 ## Setup

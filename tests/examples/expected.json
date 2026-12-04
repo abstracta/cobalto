@@ -183,5 +183,136 @@
         117
       ]
     }
+  },
+  "batch-step/gnucobol": {
+    "exit": 0,
+    "totals": {
+      "cases": 6,
+      "asserts": 52,
+      "failed_asserts": 0,
+      "failed_cases": 0,
+      "skipped": 0,
+      "errors": 0,
+      "interface": 6,
+      "internal": 0
+    },
+    "not_passed": {},
+    "missing_suites": 0,
+    "coverage": {
+      "paragraphs": [
+        8,
+        8
+      ],
+      "statements": [
+        49,
+        49
+      ],
+      "branches": [
+        20,
+        20
+      ]
+    }
+  },
+  "batch-step/gnucobol-ibm": {
+    "exit": 0,
+    "totals": {
+      "cases": 6,
+      "asserts": 52,
+      "failed_asserts": 0,
+      "failed_cases": 0,
+      "skipped": 0,
+      "errors": 0,
+      "interface": 6,
+      "internal": 0
+    },
+    "not_passed": {},
+    "missing_suites": 0,
+    "coverage": {
+      "paragraphs": [
+        8,
+        8
+      ],
+      "statements": [
+        49,
+        49
+      ],
+      "branches": [
+        20,
+        20
+      ]
+    }
+  },
+  "batch-step/gnucobol-mf": {
+    "exit": 0,
+    "totals": {
+      "cases": 6,
+      "asserts": 52,
+      "failed_asserts": 0,
+      "failed_cases": 0,
+      "skipped": 0,
+      "errors": 0,
+      "interface": 6,
+      "internal": 0
+    },
+    "not_passed": {},
+    "missing_suites": 0,
+    "coverage": {
+      "paragraphs": [
+        8,
+        8
+      ],
+      "statements": [
+        49,
+        49
+      ],
+      "branches": [
+        20,
+        20
+      ]
+    }
+  },
+  "batch-step/gnucobol-coverage": {
+    "exit": 0,
+    "totals": {
+      "cases": 6,
+      "asserts": 52,
+      "failed_asserts": 0,
+      "failed_cases": 0,
+      "skipped": 0,
+      "errors": 0,
+      "interface": 6,
+      "internal": 0
+    },
+    "not_passed": {},
+    "missing_suites": 0
+  },
+  "batch-step/remote-sim": {
+    "exit": 0,
+    "totals": {
+      "cases": 6,
+      "asserts": 52,
+      "failed_asserts": 0,
+      "failed_cases": 0,
+      "skipped": 0,
+      "errors": 0,
+      "interface": 6,
+      "internal": 0
+    },
+    "not_passed": {},
+    "missing_suites": 0,
+    "coverage": {
+      "paragraphs": [
+        8,
+        8
+      ],
+      "statements": [
+        49,
+        49
+      ],
+      "branches": [
+        20,
+        20
+      ]
+    }
   }
 }

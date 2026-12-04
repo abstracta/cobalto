@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression of the example project, kept apart from the demo.
+"""Regression of the example projects, kept apart from the demo.
 
 The example project (examples/) is what a demo runs, and it fails on
 purpose: two of its test cases show what a failure looks like, so
@@ -10,8 +10,14 @@ works on one machine and compares the outcome with expected.json: the exit
 code, the totals, every test case that does not pass with its status, and
 the coverage totals. It ends with 0 when the examples behave as recorded.
 
+It does the same with examples/batch-step, a batch step with embedded SQL
+kept in a project of its own: with a profile that has a precompiler, the
+default, its program stays in the build and needs one, and the main
+project is the reference a new compiler is verified with. Its outcomes
+are recorded under "batch-step/<profile>".
+
     python3 tests/examples/selftest.py                 (every profile, in parallel)
-    python3 tests/examples/selftest.py gnucobol-ibm    (only that one)
+    python3 tests/examples/selftest.py gnucobol-ibm    (only that one, in both projects)
     python3 tests/examples/selftest.py --update        (rewrites expected.json from this run)
 
 After --update, read the diff of expected.json before committing it: it is
@@ -45,13 +51,25 @@ PROFILES = {
     "remote-sim": ["--coverage"],
 }
 
+# Project -> folder. The key in expected.json is the profile for the main
+# project and "<project>/<profile>" for the others.
+PROJECTS = {
+    "": EXAMPLES,
+    "batch-step": os.path.join(EXAMPLES, "batch-step"),
+}
 
-def run_profile(profile):
-    """Runs the examples with a profile in a copy of their own. Returns what
-    is compared: exit code, totals, test cases that do not pass, coverage."""
+
+def runs(profiles):
+    """(key in expected.json, project, profile) for each run, main project first."""
+    return [(f"{name}/{p}" if name else p, name, p) for name in PROJECTS for p in profiles]
+
+
+def run_profile(name, profile):
+    """Runs an example project with a profile in a copy of its own. Returns
+    what is compared: exit code, totals, test cases that do not pass, coverage."""
     with tempfile.TemporaryDirectory(prefix="cobalto-examples-") as tmp:
-        project = os.path.join(tmp, "examples")
-        shutil.copytree(EXAMPLES, project, ignore=shutil.ignore_patterns("build", ".vscode"))
+        project = os.path.join(tmp, os.path.basename(PROJECTS[name]))
+        shutil.copytree(PROJECTS[name], project, ignore=shutil.ignore_patterns("build", ".vscode"))
         r = subprocess.run([sys.executable, "-m", "cobalto", "test", "--profile", profile, "--json",
                             *PROFILES[profile]], cwd=project, env=ENV, capture_output=True, text=True, timeout=900)
     try:
@@ -95,8 +113,9 @@ def main():
         print(f"unknown profile(s): {', '.join(unknown)}; available: {', '.join(PROFILES)}")
         return 2
     profiles = args or list(PROFILES)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(profiles)) as pool:
-        outcomes = dict(zip(profiles, pool.map(run_profile, profiles)))
+    todo = runs(profiles)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(todo)) as pool:
+        outcomes = dict(zip([key for key, _, _ in todo], pool.map(lambda r: run_profile(r[1], r[2]), todo)))
     expected = {}
     if os.path.exists(EXPECTED):
         with open(EXPECTED, encoding="utf-8") as fh:
@@ -104,21 +123,22 @@ def main():
     if update:
         expected.update(outcomes)
         with open(EXPECTED, "w", encoding="utf-8") as fh:
-            json.dump({p: expected[p] for p in PROFILES if p in expected}, fh, indent=2, ensure_ascii=False)
+            json.dump({k: expected[k] for k, _, _ in runs(list(PROFILES)) if k in expected}, fh,
+                      indent=2, ensure_ascii=False)
             fh.write("\n")
-        print(f"{EXPECTED} rewritten for: {', '.join(profiles)}")
+        print(f"{EXPECTED} rewritten for: {', '.join(key for key, _, _ in todo)}")
         return 0
     failed = 0
-    for profile in profiles:
-        diffs = differences(expected.get(profile, {}), outcomes[profile])
-        t = outcomes[profile].get("totals", {})
+    for key, _, _ in todo:
+        diffs = differences(expected.get(key, {}), outcomes[key])
+        t = outcomes[key].get("totals", {})
         summary = (f"{t.get('cases')} cases, {t.get('failed_cases')} failed, {t.get('skipped')} skipped, "
-                   f"{t.get('errors')} errors, exit {outcomes[profile]['exit']}") if t else "did not run"
-        print(f"  {'OK  ' if not diffs else 'FAIL'} {profile:18s} {summary}")
+                   f"{t.get('errors')} errors, exit {outcomes[key]['exit']}") if t else "did not run"
+        print(f"  {'OK  ' if not diffs else 'FAIL'} {key:29s} {summary}")
         for d in diffs:
             print(f"         {d}")
         failed += bool(diffs)
-    print(f"\n{len(profiles) - failed} of {len(profiles)} profiles as expected")
+    print(f"\n{len(todo) - failed} of {len(todo)} runs as expected")
     return 1 if failed else 0
 
 

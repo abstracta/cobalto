@@ -74,8 +74,12 @@ export async function run(): Promise<void> {
   walk(api.tests.controller.items);
   const tstdisc = items.find((i) => i.label === 'TSTDISC');
   check(tstdisc !== undefined && tstdisc.children.size === 4, `suite TSTDISC with 4 test cases in the Test Explorer (${tstdisc?.children.size})`);
-  const suites = [...api.tests.controller.items].map(([, i]) => i.label);
+  // examples/ holds two projects, itself and batch-step/, so the suites hang from one item per project
+  const projects = [...api.tests.controller.items].map(([, i]) => i);
+  check(projects.map((i) => i.label).join(', ') === 'batch-step, examples', `two projects in the Test Explorer (${projects.map((i) => i.label).join(', ')})`);
+  const suites = projects.flatMap((p) => [...p.children].map(([, i]) => i.label));
   check(suites.includes('TSTCATEG'), `legacy test TSTCATEG listed (suites: ${suites.join(', ')})`);
+  check(suites.includes('TSTPOST'), `suite TSTPOST of batch-step listed (suites: ${suites.join(', ')})`);
   const ignored = items.find((i) => i.label.startsWith('pending: negative amounts'));
   check(ignored?.description === 'IGNORE', 'IGNORE test case marked');
   const pendLine = firstLineMatching(path.join(project, 'tests', 'DISCOUNT.cblt'), /TESTCASE 'pending/);
@@ -92,7 +96,8 @@ export async function run(): Promise<void> {
   for (const v of r.values()) {
     counts[v] = (counts[v] ?? 0) + 1;
   }
-  check(counts.failed === 2 && counts.skipped === 6 && counts.errored === 0 && counts.passed + 8 === 111, `111 test cases: ${JSON.stringify(counts)}`);
+  check(counts.failed === 2 && counts.skipped === 6 && counts.errored === 0 && counts.passed + 8 === 117, `117 test cases, 111 of examples and 6 of batch-step: ${JSON.stringify(counts)}`);
+  check(state('a deadlock rolls back and returns 12') === 'passed', `TSTPOST deadlock test case: ${state('a deadlock rolls back and returns 12')}`);
   check(state('interface: master file goes in, transactions come out') === 'passed', `TSTBATCH interface test case: ${state('interface: master file goes in, transactions come out')}`);
   // suites for programs that model a business: TSTCLOSE, TSTLOAN, TSTBATCH
   const tstclose = items.find((i) => i.label === 'TSTCLOSE');
