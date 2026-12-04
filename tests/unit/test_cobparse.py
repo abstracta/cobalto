@@ -1840,6 +1840,15 @@ class HasExecSqlTest(TempDirTestCase):
     def test_statement_in_the_code(self):
         self.assertTrue(self.has("MAIN-PARA.\n    EXEC SQL COMMIT END-EXEC."))
 
+    def test_a_latin1_line_is_measured_in_its_own_bytes(self):
+        # EXEC SQL ends at column 72 of a line saved in Latin-1; read with the
+        # replacement character, each Ñ would take 3 bytes and the code area
+        # would end at "EXEC"
+        line = '           DISPLAY "ÑÑ"'.ljust(64) + "EXEC SQL"
+        self.assertEqual(len(line.encode("latin-1")), 72)
+        source = fixed(support.program_text("MAIN-PARA.")) + line + "\n           COMMIT END-EXEC.\n"
+        self.assertTrue(cobparse.has_exec_sql(self.write_bytes("PROG.cbl", source.encode("latin-1"))))
+
     def test_exec_and_sql_on_different_lines(self):
         self.assertTrue(self.has("MAIN-PARA.\n    EXEC\n      SQL COMMIT END-EXEC."))
 
@@ -1853,6 +1862,49 @@ class HasExecSqlTest(TempDirTestCase):
 
     def test_exec_cics_is_not_sql(self):
         self.assertFalse(self.has("MAIN-PARA.\n    EXEC CICS RETURN END-EXEC."))
+
+
+
+LATIN1_PROGRAM = fixed(support.program_text("""
+    * Programa en Latin-1: año, señal
+    MAIN-PARA.
+        MOVE "MUÑOZ" TO WS-NAME
+        GOBACK.
+""", data="01  WS-NAME                   PIC X(5).\n    COPY LATCOPY.\n", program_id="LATPROG")).encode("latin-1")
+LATIN1_COPYBOOK = fixed("""
+    01  WS-CITY                   PIC X(6) VALUE "MÁLAGA".
+""").encode("latin-1")
+
+
+class SourceNotUtf8Test(TempDirTestCase):
+    """A program and a copybook saved in Latin-1: every line keeps its bytes
+    (cobolgen.open_source), so the copies that are generated from them do."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_bytes("LATCOPY.cpy", LATIN1_COPYBOOK)
+        self.prog = Program(self.write_bytes("LATPROG.cbl", LATIN1_PROGRAM), [])
+
+    def test_each_line_holds_the_bytes_of_its_file(self):
+        program_lines = LATIN1_PROGRAM.splitlines()
+        copybook_lines = LATIN1_COPYBOOK.splitlines()
+        for line in self.prog.lines:
+            source = copybook_lines if line.origin[0].endswith("LATCOPY.cpy") else program_lines
+            with self.subTest(line=line.no):
+                self.assertEqual(line.text.encode("utf-8", "surrogateescape"), source[line.origin[1] - 1].rstrip())
+
+    def test_the_bytes_outside_ascii_are_never_replaced(self):
+        text = "\n".join(line.text for line in self.prog.lines)
+        self.assertNotIn("\ufffd", text)
+        self.assertIn('"MU\udcd1OZ"', text)
+        self.assertIn('"M\udcc1LAGA"', text)
+
+    def test_the_literal_token_keeps_the_byte(self):
+        self.assertIn('"MU\udcd1OZ"', [t.text for t in self.prog.tokens])
+
+    def test_the_names_are_parsed_as_in_a_utf8_source(self):
+        self.assertEqual([d.name for d in self.prog.data_items], ["WS-NAME", "WS-CITY"])
+        self.assertEqual(names(self.prog.paragraphs), ["MAIN-PARA"])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import json
 import sys
 
 from . import __version__ as VERSION
+from .cobolgen import shown
 
 SCHEMA = 1              # version of the JSON files the CLI writes: results, manifest, lines, layout and coverage map
 JSON_OUT = None         # with --json, the real standard output: only the JSON goes there, the console goes to stderr
@@ -53,8 +54,15 @@ MESSAGES = {
 }
 
 
+def text_of(code, **kw):
+    """The message of a code with its fields, without the code. A field may
+    quote a source that is not UTF-8: it is shown as a person reads it
+    (cobolgen.shown), never with the bytes kept for a generated source."""
+    return MESSAGES[code].format(**{k: shown(v) if isinstance(v, str) else v for k, v in kw.items()})
+
+
 def msg(code, **kw):
-    return f"CBLT-{code}: " + MESSAGES[code].format(**kw)
+    return f"CBLT-{code}: " + text_of(code, **kw)
 
 
 class CobaltoError(Exception):
@@ -69,7 +77,7 @@ class CobaltoError(Exception):
 
     @property
     def message(self):
-        return MESSAGES[self.code].format(**self.kw)
+        return text_of(self.code, **self.kw)
 
     def as_json(self):
         """The error object of the JSON outputs: code, message and extra."""

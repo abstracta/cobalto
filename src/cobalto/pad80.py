@@ -7,10 +7,13 @@ right), with no tabs, no previous trailing spaces, terminated by LF. VSI
 COBOL with /ANSI_FORMAT reads 80-column "cards": 1-6 sequence, 7
 indicator, 8-72 code, 73-80 identification. A line longer than 80
 columns is an error (code would be lost); text in 73-80 only warns
-because the compiler ignores it. A compiler counts columns in bytes, and
-the file is written in UTF-8, so a column here is a byte of the line in
-UTF-8: a character outside ASCII takes two or more. No dependencies: the
-Cobalto CLI uses it, and it can also be run by hand on a kit.
+because the compiler ignores it. A compiler counts columns in bytes, so a
+column here is a byte of the line as it is written: a character outside
+ASCII takes two or more in UTF-8, and a byte that is not part of a valid
+UTF-8 character, such as the D1 of an Ñ saved in Latin-1, is kept as a
+lone surrogate on the way (errors="surrogateescape"), takes one column and
+is written back as the same byte. No dependencies: the Cobalto CLI uses
+it, and it can also be run by hand on a kit.
 """
 import argparse, os, sys
 
@@ -20,9 +23,10 @@ class Pad80Error(Exception):
 
 
 def columns(line):
-    """The columns a line takes: its bytes in UTF-8 (cobolgen.width, kept
-    here so that this module stands alone)."""
-    return len(line.encode("utf-8"))
+    """The columns a line takes: the bytes it is written with, one for a
+    byte kept as a surrogate (cobolgen.width, kept here so that this module
+    stands alone)."""
+    return len(line.encode("utf-8", "surrogateescape"))
 
 
 def pad80_text(text, name="?", width=80):
@@ -40,9 +44,9 @@ def pad80_text(text, name="?", width=80):
 
 
 def pad80_file(src, dst, width=80):
-    with open(src, encoding="utf-8", errors="replace") as fh:
+    with open(src, encoding="utf-8", errors="surrogateescape") as fh:
         text, warns = pad80_text(fh.read(), src, width)
-    with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+    with open(dst, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as fh:
         fh.write(text)
     return warns
 
