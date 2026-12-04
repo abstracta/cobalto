@@ -1,0 +1,163 @@
+      * In-program suite on POSTTXN, a batch step with a flat file,
+      * embedded SQL, COMMIT or ROLLBACK, and a return code. It runs
+      * with no precompiler and no database: every EXEC SQL is mocked.
+      * Every case is an interface case: the transactions and the
+      * outcome of each UPDATE go in, and only what comes out is
+      * checked: the records written, the SQL statements reached, and
+      * the return code the job step would see after RUN.
+       TESTSUITE TSTPOST 'Posting of transactions with SQL (in-program)'
+       PROGRAM POSTTXN
+
+       WORKING-STORAGE SECTION.
+       01  T-RECORDS                 PIC 9(2).
+       01  T-TYPE-2                  PIC X.
+       01  T-UPDATES                 PIC 9(2).
+       01  T-POSTED.
+           05  T-POST                OCCURS 5 TIMES.
+               10  T-ACCOUNT         PIC X(10).
+               10  T-DELTA           PIC S9(9)V99.
+       01  T-REJECT.
+           05  T-R-KEY               PIC X(20).
+           05  T-R-REASON            PIC X(20).
+       01  T-CONTROL.
+           05  T-C-COUNTS            PIC X(26).
+           05  T-C-NET               PIC X(14).
+
+       BEFORE-EACH
+           MOVE 3 TO T-RECORDS
+           MOVE "D" TO T-TYPE-2
+           MOVE 0 TO T-UPDATES
+           MOVE SPACES TO T-POSTED T-REJECT T-CONTROL
+      * three transactions; a case can cut the file with T-RECORDS or
+      * change the type of the second one with T-TYPE-2
+           MOCK FILE TXN-FILE
+               ON READ
+                   IF CBLT-READ-COUNT > T-RECORDS
+                       SET CBLT-AT-END TO TRUE
+                   ELSE
+                       EVALUATE CBLT-READ-COUNT
+                           WHEN 1
+                               MOVE "TX000001" TO TXN-ID
+                               MOVE "ACC0000101" TO TXN-ACCOUNT
+                               MOVE "C" TO TXN-TYPE
+                               MOVE 1500 TO TXN-AMOUNT
+                           WHEN 2
+                               MOVE "TX000002" TO TXN-ID
+                               MOVE "ACC0000102" TO TXN-ACCOUNT
+                               MOVE T-TYPE-2 TO TXN-TYPE
+                               MOVE 250.75 TO TXN-AMOUNT
+                           WHEN 3
+                               MOVE "TX000003" TO TXN-ID
+                               MOVE "ACC0000103" TO TXN-ACCOUNT
+                               MOVE "D" TO TXN-TYPE
+                               MOVE 99.25 TO TXN-AMOUNT
+                       END-EVALUATE
+                   END-IF
+           END-MOCK
+           MOCK FILE REJECT-FILE
+               ON WRITE
+                   MOVE REJECT-REC TO T-REJECT
+           END-MOCK
+           MOCK FILE CONTROL-FILE
+               ON WRITE
+                   MOVE CONTROL-REC TO T-CONTROL
+           END-MOCK
+           MOCK SQL 'COMMIT'
+           END-MOCK
+           MOCK SQL 'ROLLBACK'
+           END-MOCK
+       END-BEFORE
+
+       TESTCASE 'every transaction posts: commit and return code 0'
+           MOCK SQL 'UPDATE ACCOUNT'
+               ADD 1 TO T-UPDATES
+               MOVE HV-ACCOUNT TO T-ACCOUNT(T-UPDATES)
+               MOVE HV-DELTA TO T-DELTA(T-UPDATES)
+           END-MOCK
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+           VERIFY STOP HAPPENED ONCE
+           VERIFY SQL 'UPDATE ACCOUNT' HAPPENED 3 TIMES
+           EXPECT T-UPDATES TO BE NUMERIC 3
+           EXPECT T-ACCOUNT(1) TO BE 'ACC0000101'
+           EXPECT T-DELTA(1) TO BE NUMERIC 1500
+           EXPECT T-ACCOUNT(2) TO BE 'ACC0000102'
+           EXPECT T-DELTA(2) TO BE NUMERIC -250.75
+           EXPECT T-ACCOUNT(3) TO BE 'ACC0000103'
+           EXPECT T-DELTA(3) TO BE NUMERIC -99.25
+           VERIFY SQL 'COMMIT' HAPPENED ONCE
+           VERIFY SQL 'ROLLBACK' NEVER HAPPENED
+           VERIFY WRITE REJECT-FILE NEVER HAPPENED
+           VERIFY WRITE CONTROL-FILE HAPPENED ONCE
+      * read, posted, rejected and net amount: 1500.00 - 250.75 - 99.25
+           EXPECT T-C-COUNTS TO BE 'CONTROL 00003 00003 00000'
+           EXPECT T-C-NET TO BE '       1150.00'
+
+       TESTCASE 'an unknown account is rejected: return code 4'
+           MOCK SQL 'UPDATE ACCOUNT'
+               IF HV-ACCOUNT = "ACC0000102"
+                   MOVE 100 TO SQLCODE
+               END-IF
+           END-MOCK
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 4
+           VERIFY SQL 'UPDATE ACCOUNT' HAPPENED 3 TIMES
+           VERIFY SQL 'COMMIT' HAPPENED ONCE
+           VERIFY SQL 'ROLLBACK' NEVER HAPPENED
+           VERIFY WRITE REJECT-FILE HAPPENED ONCE
+           EXPECT T-R-KEY TO BE 'TX000002 ACC0000102'
+           EXPECT T-R-REASON TO BE 'ACCOUNT NOT FOUND'
+           EXPECT T-C-COUNTS TO BE 'CONTROL 00003 00002 00001'
+           EXPECT T-C-NET TO BE '       1400.75'
+
+       TESTCASE 'an invalid type is rejected without an UPDATE'
+           MOVE "X" TO T-TYPE-2
+           MOCK SQL 'UPDATE ACCOUNT'
+           END-MOCK
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 4
+           VERIFY SQL 'UPDATE ACCOUNT' HAPPENED 2 TIMES
+           VERIFY SQL 'COMMIT' HAPPENED ONCE
+           VERIFY WRITE REJECT-FILE HAPPENED ONCE
+           EXPECT T-R-KEY TO BE 'TX000002 ACC0000102'
+           EXPECT T-R-REASON TO BE 'INVALID TYPE'
+           EXPECT T-C-COUNTS TO BE 'CONTROL 00003 00002 00001'
+           EXPECT T-C-NET TO BE '       1400.75'
+
+       TESTCASE 'a deadlock rolls back and returns 12'
+           MOCK SQL 'UPDATE ACCOUNT'
+               IF HV-ACCOUNT = "ACC0000102"
+                   MOVE -911 TO SQLCODE
+               END-IF
+           END-MOCK
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 12
+      * the loop stops at the deadlock: the third record is not read
+           VERIFY READ TXN-FILE HAPPENED 2 TIMES
+           VERIFY SQL 'UPDATE ACCOUNT' HAPPENED 2 TIMES
+           VERIFY SQL 'ROLLBACK' HAPPENED ONCE
+           VERIFY SQL 'COMMIT' NEVER HAPPENED
+           VERIFY WRITE CONTROL-FILE NEVER HAPPENED
+           VERIFY WRITE REJECT-FILE NEVER HAPPENED
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'any other SQL error rolls back and returns 16'
+           MOCK SQL 'UPDATE ACCOUNT'
+               MOVE -904 TO SQLCODE
+           END-MOCK
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           VERIFY SQL 'UPDATE ACCOUNT' HAPPENED ONCE
+           VERIFY SQL 'ROLLBACK' HAPPENED ONCE
+           VERIFY SQL 'COMMIT' NEVER HAPPENED
+           VERIFY WRITE CONTROL-FILE NEVER HAPPENED
+
+       TESTCASE 'an empty file commits and returns 0'
+           MOVE 0 TO T-RECORDS
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+           VERIFY SQL 'UPDATE ACCOUNT' NEVER HAPPENED
+           VERIFY SQL 'COMMIT' HAPPENED ONCE
+           VERIFY WRITE REJECT-FILE NEVER HAPPENED
+           EXPECT T-C-COUNTS TO BE 'CONTROL 00000 00000 00000'
+           EXPECT T-C-NET TO BE '          0.00'

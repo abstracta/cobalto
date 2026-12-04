@@ -128,7 +128,10 @@ export class CobaltoTests implements vscode.Disposable {
     if (!this.controller.items.size) {
       await this.discover();
     }
-    const item = [...this.controller.items].map(([, i]) => i).find((i) => i.label === label);
+    // with several projects in the workspace, the suites hang from one item per project
+    const item = [...this.controller.items].map(([, i]) => i)
+      .flatMap((i) => (this.data.get(i)?.kind === 'project' ? [...i.children].map(([, s]) => s) : [i]))
+      .find((i) => i.label === label);
     if (!item) {
       throw new Error(`suite ${label} not found`);
     }

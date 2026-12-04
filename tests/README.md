@@ -13,7 +13,7 @@ runs every layer of the CLI and ends with 0 when all of them pass; `python3 test
 | `unit` | `python3 -m unittest discover -s tests/unit` | The modules of the CLI one by one: the COBOL parser, coverage, the DSL, the configuration | Python |
 | `cli` | `python3 tests/cli/selftest.py` | The CLI end to end on a minimal project per scenario: one scenario per `CBLT-Exxx` / `CBLT-Wxxx` message, the happy paths and the structured outputs | GnuCOBOL |
 | `interface` | `python3 tests/interface/selftest.py` | Interface tests: `RUN`, the rewrite of `STOP RUN` / `GOBACK` / `EXIT PROGRAM`, the classification of test cases | GnuCOBOL |
-| `examples` | `python3 tests/examples/selftest.py` | The example project with each profile that works on one machine, compared with `tests/examples/expected.json` | GnuCOBOL |
+| `examples` | `python3 tests/examples/selftest.py` | The example projects, `examples/` and `examples/batch-step/`, with each profile that works on one machine, compared with `tests/examples/expected.json` | GnuCOBOL |
 | `dialects` | `python3 tests/dialects/selftest.py` | Everything Cobalto contributes to a build, checked with `cobc -fsyntax-only` in the eight strict dialects of GnuCOBOL. The free-format example program and its copies are not checked in the three that have no free format (COBOL 85, IBM and RM) | GnuCOBOL |
 
 [`fixtures/sql/`](fixtures/sql/) is a small project with embedded SQL and no database: an account debit that commits or rolls back, and a cursor loop with `WHENEVER`. The `cli` layer runs its suites without a precompiler and the `dialects` layer checks the copies generated from it.

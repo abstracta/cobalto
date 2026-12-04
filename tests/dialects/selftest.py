@@ -12,10 +12,10 @@ errors and no warnings. The example program in free format, and its
 copies, are not checked in the dialects that have no free format.
 
 It does the same with the in-program copies of the programs with embedded
-SQL in tests/fixtures/sql, generated with no precompiler ("exec_sql":
-"mock"): the SQLCA and the rewritten SQL statements in them are Cobalto's.
-The original programs of that folder are not checked: they need a
-precompiler.
+SQL in tests/fixtures/sql and in the example project examples/batch-step,
+generated with no precompiler ("exec_sql": "mock"): the SQLCA and the
+rewritten SQL statements in them are Cobalto's. The original programs of
+those folders are not checked: they need a precompiler.
 
     python3 tests/dialects/selftest.py              (every dialect)
     python3 tests/dialects/selftest.py ibm-strict   (only that one)
@@ -38,6 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 EXAMPLES = os.path.join(ROOT, "examples")
 SQL_FIXTURES = os.path.join(ROOT, "tests", "fixtures", "sql")
+BATCH_STEP = os.path.join(EXAMPLES, "batch-step")
 LIB = os.path.join(ROOT, "src", "cobalto", "lib")
 ENV = dict(os.environ, PYTHONPATH=os.pathsep.join(
     x for x in (os.path.join(ROOT, "src"), os.environ.get("PYTHONPATH")) if x))
@@ -54,6 +55,13 @@ EXCEPTIONS = {
     ("rm-strict", "src/DAYCLOSE.cbl"): "FUNCTION 'LENGTH' unknown",
     ("rm-strict", "build/cov/DAYCLOSE.cbl"): "FUNCTION 'LENGTH' unknown",
     ("rm-strict", "build/TSTCLOSE.cbl"): "FUNCTION 'LENGTH' unknown",
+    # The example program POSTTXN, in examples/batch-step, hands its return
+    # code to the job step through RETURN-CODE, which the standard dialects
+    # do not have. Its in-program copy carries that statement, and keeps
+    # RETURN-CODE across Cobalto's own calls because the program uses it.
+    ("cobol85", "batch-step/build/TSTPOST.cbl"): "'RETURN-CODE' is not defined",
+    ("cobol2002", "batch-step/build/TSTPOST.cbl"): "'RETURN-CODE' is not defined",
+    ("cobol2014", "batch-step/build/TSTPOST.cbl"): "'RETURN-CODE' is not defined",
 }
 
 # Free format is COBOL 2002, and the dialects of COBOL 85, IBM and RM/COBOL
@@ -100,18 +108,26 @@ def main():
         sources = [os.path.join(LIB, "CBLTLIB.cbl")]
         for pattern in ("build/*.cbl", "build/cov/*.cbl", "src/*.cbl", "tests/*.cbl"):
             sources += sorted(os.path.relpath(f, project) for f in glob.glob(os.path.join(project, pattern)))
-        # the SQL fixture: only what Cobalto generates (sources relative to tmp)
-        sql_project = os.path.join(tmp, "sql")
-        shutil.copytree(SQL_FIXTURES, sql_project)
-        with open(os.path.join(sql_project, "cblt.json"), "w", encoding="utf-8") as fh:
-            json.dump({"profile": "gnucobol", "sources": ["src/*.cbl"], "tests": ["tests/*.cblt"],
-                       "copybooks": ["src"]}, fh)
-        r = subprocess.run([sys.executable, "-m", "cobalto", "test", "--coverage", "--generate-only"],
-                           cwd=sql_project, env=ENV, capture_output=True, text=True)
-        if r.returncode != 0:
-            print(r.stdout + r.stderr)
-            return 2
-        sql_sources = sorted(os.path.relpath(f, tmp) for f in glob.glob(os.path.join(sql_project, "build", "*.cbl")))
+        # the projects with embedded SQL: only what Cobalto generates (sources
+        # relative to tmp). The SQL fixture has no cblt.json of its own.
+        sql_sources = []
+        for name, folder, config in (
+                ("sql", SQL_FIXTURES, {"profile": "gnucobol", "sources": ["src/*.cbl"],
+                                       "tests": ["tests/*.cblt"], "copybooks": ["src"]}),
+                ("batch-step", BATCH_STEP, None)):
+            sql_project = os.path.join(tmp, name)
+            shutil.copytree(folder, sql_project, ignore=shutil.ignore_patterns("build", ".vscode"))
+            if config:
+                with open(os.path.join(sql_project, "cblt.json"), "w", encoding="utf-8") as fh:
+                    json.dump(config, fh)
+            r = subprocess.run([sys.executable, "-m", "cobalto", "test", "--coverage", "--generate-only"],
+                               cwd=sql_project, env=ENV, capture_output=True, text=True)
+            if r.returncode != 0:
+                print(r.stdout + r.stderr)
+                return 2
+            for pattern in ("build/*.cbl", "build/cov/*.cbl"):
+                sql_sources += sorted(os.path.relpath(f, tmp)
+                                      for f in glob.glob(os.path.join(sql_project, pattern)))
         jobs = [(project, d, s) for d in wanted for s in sources if applies(d, s)] + \
                [(tmp, d, s) for d in wanted for s in sql_sources]
         sources += sql_sources

@@ -24,7 +24,7 @@ LAYERS = {
     "unit": ("unit tests of the CLI modules", [PY, "-m", "unittest", "discover", "-s", "tests/unit"], ROOT),
     "cli": ("the CLI end to end: messages and outputs", [PY, "tests/cli/selftest.py"], ROOT),
     "interface": ("interface tests and the rewrite of STOP RUN", [PY, "tests/interface/selftest.py"], ROOT),
-    "examples": ("the example project with each profile", [PY, "tests/examples/selftest.py"], ROOT),
+    "examples": ("the example projects with each profile", [PY, "tests/examples/selftest.py"], ROOT),
     "dialects": ("syntax in the strict dialects", [PY, "tests/dialects/selftest.py"], ROOT),
 }
 EXTENSION = {
