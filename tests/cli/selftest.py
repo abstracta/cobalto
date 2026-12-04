@@ -2287,6 +2287,54 @@ def w309(p):
     sql_fixture(p, "src/ACCTUPD.cbl", "src/DCLACCT.cpy")
 
 
+@scenario("W309-RC", "a program with EXEC SQL and RETURN-CODE left out of the build does not make the external "
+          "suites keep RETURN-CODE, which COBOL 85 does not have",
+          rc=0, expect=("CBLT-W309", "src/SQLRC.cbl", "PASS  one plus one",
+                        "Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("CBLT-E",))
+def w309_rc(p):
+    p.write("src/ADDONE.cbl", """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ADDONE.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-N                      PIC 9(4).
+       PROCEDURE DIVISION USING LK-N.
+       0000-MAIN.
+           ADD 1 TO LK-N
+           EXIT PROGRAM.
+""")
+    p.write("src/SQLRC.cbl", """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SQLRC.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+           EXEC SQL INCLUDE SQLCA END-EXEC.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           EXEC SQL COMMIT END-EXEC
+           IF SQLCODE NOT = 0
+               MOVE 12 TO RETURN-CODE
+           END-IF
+           STOP RUN.
+""")
+    p.write("tests/ADDONE.cblt", """\
+       TESTSUITE TSTADD 'Adds one'
+
+       WORKING-STORAGE SECTION.
+       01  WS-N                      PIC 9(4).
+
+       TESTCASE 'one plus one'
+           MOVE 1 TO WS-N
+           CALL "ADDONE" USING WS-N
+           EXPECT WS-N TO BE NUMERIC 2
+""")
+    # a dialect with no RETURN-CODE: the suite compiles only without it
+    p.profile_from("gnucobol-strict", "gnucobol", compile="cobc -x -std=cobol85 -I {lib} {incl} -o {exe} {driver} "
+                   "{lib}/CBLTLIB.cbl {tests} {sources}")
+    p.config(lambda cfg: cfg.update(profile="gnucobol-strict"))
+
+
 # An external suite that calls the debit program through its interface,
 # which the build without a precompiler does not have (CBLT-W309).
 SUITE_CALLS_SQL = """\
