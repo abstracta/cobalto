@@ -31,6 +31,14 @@ class SourcesUseReturnCodeTest(TempDirTestCase):
             self.source("A.cbl", "       PROCEDURE DIVISION.", "           MOVE 12 TO RETURN-CODE", "           GOBACK."),
         ]))
 
+    def test_a_latin1_line_is_measured_in_its_own_bytes(self):
+        # RETURN-CODE ends at column 72 of a line saved in Latin-1; read with
+        # the replacement character, each Ñ would take 3 bytes and the code
+        # area would end at "RETURN-"
+        line = '           MOVE "ÑÑ" TO'.ljust(61) + "RETURN-CODE"
+        self.assertEqual(len(line.encode("latin-1")), 72)
+        self.assertTrue(sources_use_return_code([self.write_bytes("A.cbl", (line + "\n").encode("latin-1"))]))
+
     def test_one_program_out_of_several_is_enough(self):
         self.assertTrue(sources_use_return_code([
             self.source("A.cbl", "           MOVE 1 TO WS-A."),

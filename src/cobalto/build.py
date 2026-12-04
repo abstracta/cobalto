@@ -38,7 +38,7 @@ def sources_use_return_code(files):
     suite cannot tell which of the programs its CALLs reach, so if one
     does, every external suite keeps RETURN-CODE (dsl.gen_suite)."""
     for f in files:
-        with open(f, encoding="utf-8", errors="replace") as fh:
+        with open_source(f) as fh:
             lines = fh.read().splitlines()
         fixed = detect_format(lines) == "fixed"
         code = []
@@ -61,7 +61,7 @@ def discover_legacy(files, prefix):
     """[(PROGRAM-ID, file, line)] of the hand-written test programs in files."""
     found = []
     for f in files:
-        with open(f, encoding="utf-8", errors="replace") as fh:
+        with open_source(f) as fh:
             text = fh.read()
         for m in PROGRAM_ID.finditer(text):
             if m.group(1).upper().startswith(prefix.upper()):
@@ -109,7 +109,7 @@ def resolve_program(spec, cfg, suite_file):
     for f in expand(cfg["sources"]):
         if os.path.splitext(os.path.basename(f))[0].upper() == name:
             return f
-        with open(f, encoding="utf-8", errors="replace") as fh:
+        with open_source(f) as fh:
             if any(m.group(1).upper() == name for m in PROGRAM_ID.finditer(fh.read())):
                 return f
     raise CobaltoError("E400", name=name, file=suite_file, patterns=cfg["sources"])
@@ -142,7 +142,7 @@ def without_exec_sql(sources):
 def program_names(path):
     """The names a CALL can reach a source by, in uppercase: its PROGRAM-IDs
     and its file name without the extension."""
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    with open_source(path) as fh:
         names = {m.group(1).upper() for m in PROGRAM_ID.finditer(fh.read())}
     names.add(os.path.splitext(os.path.basename(path))[0].upper())
     return names

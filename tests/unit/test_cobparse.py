@@ -1840,6 +1840,15 @@ class HasExecSqlTest(TempDirTestCase):
     def test_statement_in_the_code(self):
         self.assertTrue(self.has("MAIN-PARA.\n    EXEC SQL COMMIT END-EXEC."))
 
+    def test_a_latin1_line_is_measured_in_its_own_bytes(self):
+        # EXEC SQL ends at column 72 of a line saved in Latin-1; read with the
+        # replacement character, each Ñ would take 3 bytes and the code area
+        # would end at "EXEC"
+        line = '           DISPLAY "ÑÑ"'.ljust(64) + "EXEC SQL"
+        self.assertEqual(len(line.encode("latin-1")), 72)
+        source = fixed(support.program_text("MAIN-PARA.")) + line + "\n           COMMIT END-EXEC.\n"
+        self.assertTrue(cobparse.has_exec_sql(self.write_bytes("PROG.cbl", source.encode("latin-1"))))
+
     def test_exec_and_sql_on_different_lines(self):
         self.assertTrue(self.has("MAIN-PARA.\n    EXEC\n      SQL COMMIT END-EXEC."))
 

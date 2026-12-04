@@ -352,8 +352,9 @@ def exec_sql_block(raw, i, fmt):
 def has_exec_sql(path):
     """Whether the code of a source file (not its comments, not its
     copybooks) contains EXEC SQL: without a precompiler it cannot be
-    compiled."""
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    compiled. The source is read as load_lines reads it, so that a byte that
+    is not UTF-8 takes one column, as it does for the compiler."""
+    with open(path, encoding="utf-8", errors="surrogateescape") as fh:
         raw = fh.read().splitlines()
     fmt = detect_format(raw)
     code = []
