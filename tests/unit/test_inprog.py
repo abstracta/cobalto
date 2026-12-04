@@ -21,7 +21,7 @@ from cobalto.cobolgen import width
 from cobalto.cobparse import Program
 from cobalto.dsl import COUNTER_DIGITS, MAX_VERIFY_COUNT, RC_SAVE, parse_dsl
 from cobalto.inprog import InProgramError
-from test_cobparse import SORT_TABLE, SORTING
+from test_cobparse import FREE_AMPERSAND, SORT_TABLE, SORTING
 
 RC_PROGRAM = program_text("""
     MAIN-PARA.
@@ -698,6 +698,214 @@ class LiteralSplitTest(TempDirTestCase):
         lines = self.split(literal)
         rebuilt = lines[0].lstrip() + "".join(line[len("      -    "):].lstrip()[1:] for line in lines[1:])
         self.assertEqual(rebuilt, literal)
+
+    def test_a_fixed_format_copy_never_gets_an_ampersand(self):
+        # & is COBOL 2002: a fixed-format copy continues a literal in column 7
+        lines = self.split('"' + "A" * 150 + '"')
+        self.assertGreater(len(lines), 2)
+        self.assertNotIn("&", "".join(lines))
+
+
+def joined_value(lines):
+    """The value of a literal split by joined_literal: the text between the
+    quotes of each piece, put together."""
+    value = ""
+    for line in lines:
+        piece = line.strip()
+        if piece.endswith(" &"):
+            piece = piece[:-2]
+        value += piece[piece.index('"') + 1:piece.rindex('"')]
+    return value
+
+
+class JoinedLiteralTest(unittest.TestCase):
+    """joined_literal(): a literal too long for a line of a free-format
+    copy, split into literals joined with &. The pieces put together are
+    the literal, byte for byte."""
+
+    def test_a_literal_that_fits_stays_on_one_line(self):
+        self.assertEqual(inprog.joined_literal('"ABC"', "    ", "        ", 20), ['    "ABC"'])
+
+    def test_every_line_but_the_last_ends_with_an_ampersand(self):
+        literal = '"' + "ABCDEFGHIJ" * 60 + '"'
+        lines = inprog.joined_literal(literal, " " * 8, " " * 12, 250)
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(line.endswith('" &') for line in lines[:-1]))
+        self.assertEqual(lines[-1][-1], '"')
+        self.assertEqual([width(line) <= 250 for line in lines], [True] * 3)
+        self.assertEqual(joined_value(lines), literal[1:-1])
+
+    def test_a_doubled_quote_is_never_split(self):
+        # 8 columns of room in the first piece: the 8th would be the first
+        # quote of the doubled one, which goes whole to the next piece
+        literal = '"' + "A" * 7 + '""' + "B" * 20 + '"'
+        lines = inprog.joined_literal(literal, "", "", 12)
+        self.assertEqual(lines[0], '"AAAAAAA" &')
+        self.assertTrue(lines[1].startswith('"""B'))
+        self.assertEqual(joined_value(lines), literal[1:-1])
+
+    def test_a_character_outside_ascii_is_never_split(self):
+        # the room of 8 bytes ends inside the second "Ñ" (bytes 8 and 9)
+        literal = '"' + "AAAAAÑÑ" * 10 + '"'
+        lines = inprog.joined_literal(literal, "", "", 12)
+        self.assertEqual(lines[0], '"AAAAAÑ" &')
+        self.assertEqual([width(line) <= 12 for line in lines], [True] * len(lines))
+        self.assertEqual(joined_value(lines), literal[1:-1])
+
+    def test_no_piece_is_empty(self):
+        # everything but the parentheses after it fits in the first line
+        lines = inprog.joined_literal('"' + "A" * 9 + '")))', "", "", 12)
+        self.assertEqual(lines, ['"AAAAAAAA" &', '"A")))'])
+
+    def test_the_parentheses_around_it_stay_outside_the_pieces(self):
+        lines = inprog.joined_literal('("' + "A" * 30 + '")', "    ", "    ", 20)
+        self.assertTrue(lines[0].startswith('    ("'))
+        self.assertTrue(lines[-1].endswith('")'))
+        self.assertEqual(joined_value(lines), "A" * 30)
+
+    def test_a_literal_with_a_prefix_is_not_split(self):
+        for literal in ('X"' + "41" * 20 + '"', 'Z"' + "A" * 40 + '"', 'N"' + "A" * 40 + '"'):
+            with self.subTest(literal=literal):
+                self.assertIsNone(inprog.joined_literal(literal, "", "", 20))
+
+
+FREE_LONG = "\n".join([
+    "       >>SOURCE FORMAT IS FREE",
+    "*> Synthetic program in free format: literals in a mocked CALL.",
+    "IDENTIFICATION DIVISION.",
+    "PROGRAM-ID. AMPLONG.",
+    "DATA DIVISION.",
+    "WORKING-STORAGE SECTION.",
+    "01  WS-RESULT                 PIC X(20).",
+    "01  WS-NOTE                   PIC X(300).",
+    "PROCEDURE DIVISION.",
+    "MAIN-PARA.",
+    '    CALL "LOOKUP" USING BY CONTENT "ALPHA" &',
+    '                                   "BETA"',
+    "                        BY REFERENCE WS-RESULT",
+    '        NOT ON EXCEPTION MOVE {literal} TO WS-NOTE',
+    "    END-CALL",
+    "    GOBACK."]) + "\n"
+
+
+class FreeFormatAmpersandTest(TempDirTestCase):
+    """The in-program copy of a free-format program keeps the & of the
+    program, and joins with & a literal it has to split."""
+
+    MOCK_CALL = fixed("""
+        TESTSUITE TSTAMP 'Literals joined with &'
+        PROGRAM {program}
+
+        TESTCASE 'the call is mocked'
+            MOCK CALL 'LOOKUP'
+                MOVE "MOCKED" TO WS-RESULT
+            END-MOCK
+            RUN
+    """)
+
+    def copy(self, program, name):
+        prog = self.write(f"src/{name}.cbl", program)
+        suite = parse_dsl(self.write("tests/AMP.cblt", self.MOCK_CALL.format(program=name)))
+        w, _ = inprog.generate(suite, prog, [], with_coverage=True)
+        return w.lines
+
+    def test_a_long_literal_is_joined_with_ampersands(self):
+        literal = '"' + "A" * 280 + '"'
+        lines = self.copy(FREE_LONG.format(literal=literal), "AMPLONG")
+        self.assertEqual([line for line in lines if width(line) > 250], [])
+        # no fixed-format continuation, which free format does not read
+        self.assertEqual([line for line in lines if line[:6].strip() == "" and line[6:7] == "-"], [])
+        # the original statement in WHEN OTHER and the phrase in the mock, each joined
+        starts = [i for i, line in enumerate(lines) if line.endswith('" &') and set(line.strip()[1:-3]) == {"A"}]
+        self.assertEqual(len(starts), 2)
+        for i in starts:
+            self.assertTrue(lines[i + 1].endswith('" TO WS-NOTE'))
+            self.assertEqual(joined_value([lines[i], lines[i + 1].split(" TO ")[0]]), "A" * 280)
+
+    def test_the_ampersands_of_the_program_are_kept(self):
+        lines = self.copy(FREE_LONG.format(literal='"SHORT"'), "AMPLONG")
+        self.assertEqual(sum('"ALPHA" &' in line for line in lines), 1)
+        self.assertEqual(sum(line.strip() == '"BETA"' for line in lines), 1)
+
+    def test_a_long_literal_with_a_prefix_is_error_e406(self):
+        with self.assertRaises(InProgramError) as caught:
+            self.copy(FREE_LONG.format(literal='X"' + "41" * 130 + '"'), "AMPLONG")
+        self.assertEqual(caught.exception.code, "E406")
+        self.assertIn("in the statement at AMPLONG.cbl:14 does not fit in a line of the free-format copy "
+                      "(250 columns)", caught.exception.kw["detail"])
+
+    def test_a_call_whose_name_is_joined_is_error_e406(self):
+        program = FREE_LONG.format(literal='"SHORT"').replace('CALL "LOOKUP"', 'CALL "LOOK" & "UP"')
+        with self.assertRaises(InProgramError) as caught:
+            self.copy(program, "AMPLONG")
+        self.assertEqual(caught.exception.code, "E406")
+        self.assertIn("the CALL at AMPLONG.cbl:11 joins the name", caught.exception.kw["detail"])
+
+    def test_a_call_whose_name_is_joined_does_not_matter_without_mock_call(self):
+        prog = self.write("src/AMPLONG.cbl", FREE_LONG.format(literal='"SHORT"').replace(
+            'CALL "LOOKUP"', 'CALL "LOOK" & "UP"'))
+        suite = parse_dsl(self.write("tests/AMP.cblt", fixed("""
+            TESTSUITE TSTAMP 'Literals joined with &'
+            PROGRAM AMPLONG
+
+            TESTCASE 'the whole flow'
+                RUN
+        """)))
+        w, _ = inprog.generate(suite, prog, [])
+        self.assertIn('    CALL "LOOK" & "UP" USING BY CONTENT "ALPHA" &', w.lines)
+
+    def test_write_from_a_joined_literal_under_mock_file(self):
+        prog = self.write("src/AMPFREE.cbl", FREE_AMPERSAND)
+        suite = parse_dsl(self.write("tests/AMP.cblt", fixed("""
+            TESTSUITE TSTAMP 'Literals joined with &'
+            PROGRAM AMPFREE
+
+            TESTCASE 'the header is written'
+                MOCK FILE OUT-FILE
+                END-MOCK
+                RUN
+        """)))
+        w, _ = inprog.generate(suite, prog, [])
+        self.assertIn('MOVE "HEADER " & "LINE" TO OUT-REC', [line.strip() for line in w.lines])
+
+
+class FixedFormatWriteFromTest(TempDirTestCase):
+    """A WRITE ... FROM under MOCK FILE moves FROM to the record in the
+    copy. A FROM of literals joined with & over several lines is split by
+    token, instead of a MOVE past column 72 that stopped the build."""
+
+    def test_the_move_is_split_within_column_72(self):
+        prog, _ = self.write_cobol("""
+            IDENTIFICATION DIVISION.
+            PROGRAM-ID. AMPWRT.
+            ENVIRONMENT DIVISION.
+            INPUT-OUTPUT SECTION.
+            FILE-CONTROL.
+                SELECT OUT-FILE ASSIGN TO "ampwrt.dat".
+            DATA DIVISION.
+            FILE SECTION.
+            FD  OUT-FILE.
+            01  OUT-REC                   PIC X(80).
+            PROCEDURE DIVISION.
+            MAIN-PARA.
+                WRITE OUT-REC FROM "THE FIRST PART OF THE REPORT HEADER " &
+                                   "AND THE SECOND PART OF IT"
+                GOBACK.
+        """, "AMPWRT.cbl")
+        suite = parse_dsl(self.write("AMPWRT.cblt", fixed("""
+            TESTSUITE TSTAWRT 'A long WRITE FROM'
+            PROGRAM AMPWRT
+
+            TESTCASE 'the header is written'
+                MOCK FILE OUT-FILE
+                END-MOCK
+                RUN
+        """)))
+        w, _ = inprog.generate(suite, prog, [])
+        self.assertEqual([line for line in w.lines if width(line) > 72], [])
+        i = next(i for i, line in enumerate(w.lines) if 'MOVE "THE FIRST PART' in line)
+        self.assertEqual(" ".join(line.strip() for line in w.lines[i:i + 2]),
+                         'MOVE "THE FIRST PART OF THE REPORT HEADER " & "AND THE SECOND PART OF IT" TO OUT-REC')
 
 
 class TextOutsideAsciiTest(TempDirTestCase):

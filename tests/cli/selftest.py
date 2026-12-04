@@ -399,6 +399,267 @@ def ok_free(p):
     p.write("tests/FREEPRG.cblt", SUITE_FREE)
 
 
+# Literals joined with & (COBOL 2002) in every statement the in-program copy
+# rebuilds instead of copying it line by line: a mocked CALL (its arguments
+# and both phrases), the file statements under MOCK FILE (the AT END phrases
+# of a READ, the FROM of a WRITE), OPEN and CLOSE of several files, and
+# conditions measured per operand by --coverage. The FROM of the second WRITE
+# is one literal too long for a line of the copy, which Cobalto joins with &.
+AMP_LONG = "A" * 224 + "B" * 10
+AMP_FREE = """\
+       >>SOURCE FORMAT IS FREE
+*> Synthetic program in free format: literals joined with &.
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AMPFREE.
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT IN-FILE ASSIGN TO "build/" & "ampin.dat"
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-IN-STATUS.
+    SELECT OUT-FILE ASSIGN TO "build/" &
+                              "ampout.dat"
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-OUT-STATUS.
+DATA DIVISION.
+FILE SECTION.
+FD  IN-FILE.
+01  IN-REC                    PIC X(20).
+FD  OUT-FILE.
+01  OUT-REC                   PIC X(240).
+WORKING-STORAGE SECTION.
+01  WS-IN-STATUS              PIC XX.
+01  WS-OUT-STATUS             PIC XX.
+01  WS-RESULT                 PIC X(20).
+01  WS-CALLED                 PIC X(20).
+01  WS-NOTE                   PIC X(20).
+01  WS-CODE                   PIC X(4).
+01  WS-FLAG                   PIC X.
+01  WS-MATCH                  PIC X(12).
+PROCEDURE DIVISION.
+MAIN-PARA.
+    OPEN INPUT IN-FILE OUTPUT OUT-FILE
+    CALL "LOOKUP" USING BY CONTENT "ALPHA" &
+                                   "BETA"
+                        BY REFERENCE WS-RESULT
+        ON EXCEPTION MOVE "NOT" & "FOUND" TO WS-CALLED
+        NOT ON EXCEPTION MOVE "FOU" &
+                              "ND" TO WS-CALLED
+    END-CALL
+    READ IN-FILE
+        AT END MOVE "END OF " &
+                    "INPUT" TO WS-NOTE
+        NOT AT END MOVE "GOT " & "A RECORD" TO WS-NOTE
+    END-READ
+    WRITE OUT-REC FROM "HEADER " &
+                       "LINE"
+    WRITE OUT-REC FROM
+    "{long}"
+    CLOSE IN-FILE OUT-FILE
+    STOP RUN.
+CHECK-CODE.
+    MOVE SPACES TO WS-MATCH
+    IF WS-CODE = "AB" & "CD" OR WS-CODE = "EF" &
+                                          "GH"
+        MOVE "FULL" TO WS-MATCH
+    END-IF
+    IF WS-CODE = "AB" & "CD" OR "EF" & "GH"
+        MOVE "SHORT" TO WS-MATCH(6:5)
+    END-IF
+    EVALUATE TRUE
+        WHEN WS-CODE = "AB" & "CD" AND WS-FLAG = "Y"
+            MOVE "W1" TO WS-MATCH(11:2)
+        WHEN OTHER
+            CONTINUE
+    END-EVALUATE.
+""".format(long=AMP_LONG)
+
+SUITE_AMP_FREE = """\
+       TESTSUITE TSTAMPF 'Literals joined with & (free format)'
+       PROGRAM AMPFREE
+
+       WORKING-STORAGE SECTION.
+       01  T-LINES                   PIC 9.
+       01  T-HEADER                  PIC X(20).
+       01  T-LONG                    PIC X(240).
+
+       BEFORE-EACH
+           MOVE ZERO TO T-LINES
+           MOVE SPACES TO T-HEADER T-LONG WS-CALLED WS-NOTE
+           MOCK CALL 'LOOKUP'
+               MOVE "MOCKED" TO WS-RESULT
+           END-MOCK
+           MOCK FILE OUT-FILE
+               ON WRITE
+                   ADD 1 TO T-LINES
+                   IF T-LINES = 1
+                       MOVE OUT-REC TO T-HEADER
+                   ELSE
+                       MOVE OUT-REC TO T-LONG
+                   END-IF
+           END-MOCK
+       END-BEFORE
+
+       TESTCASE 'the call, the read and the writes'
+           MOCK FILE IN-FILE
+               ON READ
+                   MOVE "ONE" TO IN-REC
+           END-MOCK
+           RUN
+           EXPECT WS-RESULT TO BE 'MOCKED'
+           EXPECT WS-CALLED TO BE 'FOUND'
+           EXPECT WS-NOTE TO BE 'GOT A RECORD'
+           EXPECT T-HEADER TO BE 'HEADER LINE'
+           EXPECT T-LONG(1:10) TO BE 'AAAAAAAAAA'
+           EXPECT T-LONG(225:10) TO BE 'BBBBBBBBBB'
+           EXPECT T-LONG(235:6) TO BE SPACES
+           VERIFY CALL 'LOOKUP' HAPPENED ONCE
+           VERIFY OPEN IN-FILE HAPPENED ONCE
+           VERIFY WRITE OUT-FILE HAPPENED 2 TIMES
+           VERIFY CLOSE OUT-FILE HAPPENED ONCE
+
+       TESTCASE 'at the end of the input'
+           MOCK FILE IN-FILE
+           END-MOCK
+           RUN
+           EXPECT WS-NOTE TO BE 'END OF INPUT'
+
+       TESTCASE 'a compound condition'
+           MOVE "ABCD" TO WS-CODE
+           MOVE "Y" TO WS-FLAG
+           PERFORM CHECK-CODE
+           EXPECT WS-MATCH TO BE 'FULL SHORTW1'
+
+       TESTCASE 'an abbreviated condition'
+           MOVE "EFGH" TO WS-CODE
+           MOVE "N" TO WS-FLAG
+           PERFORM CHECK-CODE
+           EXPECT WS-MATCH TO BE 'FULL SHORT'
+"""
+
+AMP_FIXED = """\
+      * Synthetic program in fixed format: a long FROM joined with &.
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. AMPFIXED.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT OUT-FILE ASSIGN TO "build/ampfixed.dat"
+               ORGANIZATION IS LINE SEQUENTIAL.
+       DATA DIVISION.
+       FILE SECTION.
+       FD  OUT-FILE.
+       01  OUT-REC                   PIC X(80).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           OPEN OUTPUT OUT-FILE
+           WRITE OUT-REC FROM "THE FIRST PART OF THE REPORT HEADER " &
+                              "AND THE SECOND PART OF IT"
+           CLOSE OUT-FILE
+           GOBACK.
+"""
+
+SUITE_AMP_FIXED = """\
+       TESTSUITE TSTAMPX 'Literals joined with & (fixed format)'
+       PROGRAM AMPFIXED
+
+       WORKING-STORAGE SECTION.
+       01  T-LINE                    PIC X(80).
+
+       TESTCASE 'the header is written'
+           MOCK FILE OUT-FILE
+               ON WRITE
+                   MOVE OUT-REC TO T-LINE
+           END-MOCK
+           RUN
+           EXPECT T-LINE(1:36) TO BE 'THE FIRST PART OF THE REPORT HEADER'
+           EXPECT T-LINE(37:25) TO BE 'AND THE SECOND PART OF IT'
+"""
+
+
+@scenario("OK-AMP", "literals joined with & in the statements the in-program copy rebuilds, with coverage",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 5  Asserts: 16  Failures: 0  Skipped: 0  Errors: 0", "PASS  the call, the read and the writes",
+                  "PASS  an abbreviated condition", "PASS  the header is written",
+                  'WS-CODE = "EF" & "GH" false', "src/AMPFREE.cbl  (AMPFREE)", "src/AMPFIXED.cbl  (AMPFIXED)"))
+def ok_amp(p):
+    """The copy of the free-format program joins with & the literal it
+    splits, and no line of it continues a literal in column 7."""
+    p.write("src/AMPFREE.cbl", AMP_FREE)
+    p.write("tests/AMPFREE.cblt", SUITE_AMP_FREE)
+    p.write("src/AMPFIXED.cbl", AMP_FIXED)
+    p.write("tests/AMPFIXED.cblt", SUITE_AMP_FIXED)
+    r = subprocess.run([*CLI, "test", "--generate-only"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    with open(os.path.join(p.root, "build", "TSTAMPF.cbl"), encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    assert not [ln for ln in lines if ln[:6].strip() == "" and ln[6:7] == "-"], "a fixed-format continuation"
+    i = next((k for k, ln in enumerate(lines) if ln.strip().startswith('"AAAA') and ln.endswith('" &')), None)
+    assert i is not None, "the long literal is not joined with &"
+    joined = lines[i].strip()[1:-3] + lines[i + 1].strip().split('" TO ')[0][1:]
+    assert joined == AMP_LONG, joined
+
+
+AMP_SQL = """\
+       >>SOURCE FORMAT IS FREE
+*> Synthetic program in free format: EXEC SQL among literals joined with &.
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AMPSQL.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+EXEC SQL INCLUDE SQLCA END-EXEC.
+01  WS-CODE                   PIC X(8).
+01  WS-NAME                   PIC X(20).
+01  WS-NOTE                   PIC X(20).
+PROCEDURE DIVISION.
+MAIN-PARA.
+    MOVE "CU" & "ST0001" TO WS-CODE
+    EXEC SQL
+        SELECT CUST_NAME INTO :WS-NAME
+          FROM CUSTOMER
+         WHERE CUST_CODE = :WS-CODE
+    END-EXEC
+    IF SQLCODE = 0
+        MOVE "FOUND " & "IT" TO WS-NOTE
+    ELSE
+        MOVE "NOT " &
+             "FOUND" TO WS-NOTE
+    END-IF
+    GOBACK.
+"""
+
+SUITE_AMP_SQL = """\
+       TESTSUITE TSTAMPS 'EXEC SQL in a free-format program with &'
+       PROGRAM AMPSQL
+
+       TESTCASE 'the customer is found'
+           MOCK SQL 'SELECT CUST_NAME'
+               EXPECT WS-CODE TO BE 'CUST0001'
+               MOVE "RIVERA" TO WS-NAME
+           END-MOCK
+           RUN
+           EXPECT WS-NOTE TO BE 'FOUND IT'
+           VERIFY SQL 'SELECT CUST_NAME' HAPPENED ONCE
+
+       TESTCASE 'the customer is not found'
+           MOCK SQL 'SELECT CUST_NAME'
+               MOVE 100 TO SQLCODE
+           END-MOCK
+           RUN
+           EXPECT WS-NOTE TO BE 'NOT FOUND'
+"""
+
+
+@scenario("OK-AMP-SQL", "EXEC SQL in a free-format program with literals joined with &, no precompiler",
+          args=("test", "--coverage"), rc=0,
+          expect=("CBLT-W309", "PASS  the customer is found", "PASS  the customer is not found",
+                  "Cases: 2  Asserts: 4  Failures: 0  Skipped: 0  Errors: 0", "src/AMPSQL.cbl  (AMPSQL)"),
+          absent=("CBLT-E",))
+def ok_amp_sql(p):
+    p.write("src/AMPSQL.cbl", AMP_SQL)
+    p.write("tests/AMPSQL.cblt", SUITE_AMP_SQL)
+
+
 @scenario("FAIL", "an EXPECT that fails: FAIL with expected and actual, exit 1", rc=1,
           expect=("FAIL  two plus three is five", "expected [6", "actual [5", "Failures: 1"))
 def fail_case(p):
@@ -1639,6 +1900,72 @@ def e406(p):
     base_project(p)
     p.write("src/NOPROC.cbl", NOPROC)
     p.write("tests/NOPROC.cblt", "       TESTSUITE TSTNOPROC 'x'\n       PROGRAM NOPROC\n\n       TESTCASE 'x'\n           CONTINUE\n")
+
+
+AMP_CALL = """\
+       >>SOURCE FORMAT IS FREE
+*> Synthetic program in free format: the name of a CALL joined with &.
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AMPCALL.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01  WS-RESULT                 PIC X(20).
+PROCEDURE DIVISION.
+MAIN-PARA.
+    CALL "LOOK" & "UP" USING WS-RESULT
+    GOBACK.
+"""
+
+
+@scenario("E406-AMP-CALL", "MOCK CALL on a program whose CALL joins the name of the program with &", rc=2,
+          expect=("CBLT-E406", "AMPCALL", "the CALL at AMPCALL.cbl:10 joins the name of the program it calls with &"))
+def e406_amp_call(p):
+    p.write("src/AMPCALL.cbl", AMP_CALL)
+    p.write("tests/AMPCALL.cblt", """\
+       TESTSUITE TSTAMPC 'x'
+       PROGRAM AMPCALL
+
+       TESTCASE 'x'
+           MOCK CALL 'LOOKUP'
+           END-MOCK
+           RUN
+""")
+
+
+@scenario("E406-AMP-LITERAL", "a literal with a prefix that does not fit in a line of the free-format copy", rc=2,
+          expect=("CBLT-E406", "AMPHEX", "in the statement at AMPHEX.cbl:15 does not fit in a line of the free-format copy",
+                  "split it with & in the program"))
+def e406_amp_literal(p):
+    """The FROM of a WRITE under MOCK FILE is moved to the record in the
+    copy, where the literal starts further right than in the program and
+    no longer fits in the line."""
+    p.write("src/AMPHEX.cbl", "\n".join([
+        "       >>SOURCE FORMAT IS FREE",
+        "*> Synthetic program in free format: a long hexadecimal literal.",
+        "IDENTIFICATION DIVISION.",
+        "PROGRAM-ID. AMPHEX.",
+        "ENVIRONMENT DIVISION.",
+        "INPUT-OUTPUT SECTION.",
+        "FILE-CONTROL.",
+        '    SELECT OUT-FILE ASSIGN TO "build/amphex.dat".',
+        "DATA DIVISION.",
+        "FILE SECTION.",
+        "FD  OUT-FILE.",
+        "01  OUT-REC                   PIC X(120).",
+        "PROCEDURE DIVISION.",
+        "MAIN-PARA.",
+        "    WRITE OUT-REC FROM",
+        '    X"' + "41" * 115 + '"',
+        "    GOBACK."]) + "\n")
+    p.write("tests/AMPHEX.cblt", """\
+       TESTSUITE TSTAMPH 'x'
+       PROGRAM AMPHEX
+
+       TESTCASE 'x'
+           MOCK FILE OUT-FILE
+           END-MOCK
+           RUN
+""")
 
 
 @scenario("E407", "MOCK in a suite without PROGRAM", rc=2,

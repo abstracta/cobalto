@@ -74,6 +74,47 @@ def literal_piece(text, room, q):
     raise ValueError(f"cannot split the literal in {room} columns: {text[:40]}...")
 
 
+def joined_literal(pc, first, cont, limit):
+    """A literal that does not fit in a line of a free-format copy, split
+    into literals joined with & (COBOL 2002): a "-" in column 7, the
+    continuation of fixed format, is not one in free format. Returns the
+    lines: the first starts with first and the others with cont, every one
+    but the last ends with &, and the last is left open for the tokens that
+    follow. No piece splits a character or a doubled quote, and none is
+    empty, so the pieces joined hold the bytes of the literal. pc can carry
+    the parentheses that glue() put around the literal. Returns None for a
+    literal with a prefix (X, N, Z...): a hexadecimal one cannot be cut at
+    any digit, and a Z literal ends in a null byte that a cut would repeat."""
+    i = next(k for k, c in enumerate(pc) if c in "\"'")
+    head, q = pc[:i], pc[i]
+    if head.strip("("):
+        return None
+    j = i + 1
+    while j < len(pc) and not (pc[j] == q and pc[j + 1:j + 2] != q):
+        j += 2 if pc[j] == q else 1
+    body, tail = pc[i + 1:j], pc[j + 1:]
+    units, k = [], 0
+    while k < len(body):
+        n = 2 if body[k:k + 2] == q + q else 1
+        units.append(body[k:k + n])
+        k += n
+    lines, start = [], first + head
+    while True:
+        last = start + q + "".join(units) + q + tail
+        if width(last) <= limit:
+            return lines + [last]
+        room = limit - width(start + q + q + " &")
+        take = used = 0
+        while take < len(units) - 1 and used + width(units[take]) <= room:
+            used += width(units[take])
+            take += 1
+        if take == 0:
+            raise ValueError(f"cannot split the literal in {limit} columns: {pc[:40]}...")
+        lines.append(start + q + "".join(units[:take]) + q + " &")
+        units = units[take:]
+        start = cont
+
+
 class Target:
     def __init__(self, key):
         self.key = key              # ("PARAGRAPH", N) ("CALL", N) ("FILE", N) ("SQL", txt) ("CLOCK", "")
@@ -300,6 +341,13 @@ class Generator:
                 for st in p.statements:
                     if st.verb == "CALL":
                         txt, lit = p.call_target(st)
+                        if lit and p.up(st.start + 2) == "&":
+                            # CALL "LOOK" & "UP": the name would be matched by its first literal
+                            f, n = self.origin(st.line)
+                            raise InProgramError("E406", program=p.program_id,
+                                                 detail=f"the CALL at {os.path.basename(f)}:{n} joins the name of "
+                                                        f"the program it calls with &, so MOCK CALL and VERIFY "
+                                                        f"CALL cannot match it: write the name as one literal")
                         if txt.strip("'\"").upper() == t.name:
                             t.sites.append(Site(t, st, "", {"literal": lit}))
                 if not t.sites:
@@ -488,6 +536,19 @@ class Generator:
             line = cont
             if width(line + pc) <= limit:
                 line += pc
+                continue
+            if (pc[0] in "\"'" or (len(pc) > 1 and pc[1] in "\"'")) and self.p.fmt == "free":
+                lines = joined_literal(pc, line, cont, limit)
+                if lines is None:
+                    where = f"{os.path.basename(origin[0])}:{origin[1]}" if origin else "?"
+                    raise InProgramError(
+                        "E406", program=self.p.program_id,
+                        detail=f"the literal {pc[:20]}... in the statement at {where} does not fit in a line of "
+                               f"the free-format copy ({limit} columns), and Cobalto splits only a literal without "
+                               f"a prefix such as X, N or Z: split it with & in the program")
+                for text in lines[:-1]:
+                    self.w.raw(text, origin)
+                line = lines[-1]
                 continue
             if pc[0] in "\"'" or (len(pc) > 1 and pc[1] in "\"'"):
                 q = pc[0] if pc[0] in "\"'" else pc[1]
@@ -789,7 +850,10 @@ class Generator:
             return
         if op in ("WRITE", "REWRITE"):
             if site.details.get("from"):
-                w.b(f"MOVE {site.details['from']} TO {site.details['record']}", o, ind)
+                # split by token: FROM can be literals joined with & over several
+                # lines. Its text is the program's, and so is its origin.
+                self.emit_pieces(AREA_B + " " * ind, ["MOVE"] + site.details["from"] + ["TO", site.details["record"]],
+                                 self.origin(st.line))
             w.b(f"MOVE CBLT-HIT({counter}) TO CBLT-WRITE-COUNT", o, ind)
             set_status("00")
             if body:

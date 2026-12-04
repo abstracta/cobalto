@@ -350,6 +350,68 @@ class FormatDetectionTest(TempDirTestCase):
                          'DISPLAY "a line that runs past column seventy-two of the source file" WS-A')
 
 
+# A free-format program that joins literals with & (COBOL 2002) over
+# several lines, in a MOVE and in the FROM of a WRITE.
+FREE_AMPERSAND = "\n".join([
+    "       >>SOURCE FORMAT IS FREE",
+    "*> Synthetic program in free format: literals joined with &.",
+    "IDENTIFICATION DIVISION.",
+    "PROGRAM-ID. AMPFREE.",
+    "ENVIRONMENT DIVISION.",
+    "INPUT-OUTPUT SECTION.",
+    "FILE-CONTROL.",
+    '    SELECT OUT-FILE ASSIGN TO "out" & ".dat".',
+    "DATA DIVISION.",
+    "FILE SECTION.",
+    "FD  OUT-FILE.",
+    "01  OUT-REC                   PIC X(20).",
+    "WORKING-STORAGE SECTION.",
+    "01  WS-NOTE                   PIC X(20).",
+    "PROCEDURE DIVISION.",
+    "MAIN-PARA.",
+    '    MOVE "AB" &',
+    '         "CD" TO WS-NOTE',
+    '    WRITE OUT-REC FROM "HEADER " &',
+    '                       "LINE"',
+    "    GOBACK."]) + "\n"
+
+
+class AmpersandTest(TempDirTestCase):
+    """Literals joined with &: each literal and each & is a token of its
+    own, and a statement that joins them over several lines keeps its
+    extent, in free and in fixed format."""
+
+    def test_each_literal_and_each_ampersand_is_a_token(self):
+        prog = Program(self.write("AMPFREE.cbl", FREE_AMPERSAND))
+        self.assertEqual(prog.fmt, "free")
+        self.assertEqual(verbs(prog), ["MOVE", "WRITE", "GOBACK"])
+        st = statement(prog, "MOVE")
+        self.assertEqual(text_of(prog, st), 'MOVE "AB" & "CD" TO WS-NOTE')
+        self.assertEqual([prog.tokens[j].kind for j in range(st.start + 1, st.start + 4)], ["lit", "sep", "lit"])
+        self.assertEqual((st.line, st.end_line), (17, 18))
+
+    def test_write_from_keeps_the_tokens_of_the_joined_literal(self):
+        prog = Program(self.write("AMPFREE.cbl", FREE_AMPERSAND))
+        found = [d for _, _, op, d in prog.file_sites() if op == "WRITE"]
+        self.assertEqual(found, [{"record": "OUT-REC", "from": ['"HEADER "', "&", '"LINE"']}])
+
+    def test_fixed_format_reads_them_the_same_way(self):
+        prog, _ = self.parse("""
+            IDENTIFICATION DIVISION.
+            PROGRAM-ID. AMPFIX.
+            DATA DIVISION.
+            WORKING-STORAGE SECTION.
+            01  WS-NOTE                   PIC X(20).
+            PROCEDURE DIVISION.
+            MAIN-PARA.
+                MOVE "AB" &
+                     "CD" TO WS-NOTE
+                GOBACK.
+        """)
+        self.assertEqual(verbs(prog), ["MOVE", "GOBACK"])
+        self.assertEqual(text_of(prog, statement(prog, "MOVE")), 'MOVE "AB" & "CD" TO WS-NOTE')
+
+
 INVENTORY = """
     IDENTIFICATION DIVISION.
     PROGRAM-ID. INVENTRY.
@@ -1293,7 +1355,7 @@ class SiteTest(TempDirTestCase):
         self.assertEqual(self.details("READ"), {"into": "WS-LINE"})
 
     def test_write_is_matched_to_its_file_by_the_record(self):
-        self.assertEqual(self.details("WRITE"), {"record": "REPORT-REC", "from": "WS-LINE"})
+        self.assertEqual(self.details("WRITE"), {"record": "REPORT-REC", "from": ["WS-LINE"]})
 
     def test_write_without_from(self):
         self.assertEqual(self.details("REWRITE"), {"record": "STOCK-REC", "from": None})
