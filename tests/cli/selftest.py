@@ -1520,6 +1520,155 @@ def rc_in(p):
     check_rc_run(p)
 
 
+# A made-up batch step that stops in a paragraph it performed, the usual
+# abend paragraph: production reads no record after the bad one (#53).
+RCBATCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. RCBATCH.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT IN-FILE ASSIGN TO "INFILE"
+               ORGANIZATION IS LINE SEQUENTIAL.
+       DATA DIVISION.
+       FILE SECTION.
+       FD  IN-FILE.
+       01  IN-REC                    PIC X(10).
+       WORKING-STORAGE SECTION.
+       01  WS-EOF                    PIC X VALUE "N".
+       01  WS-COUNT                  PIC 9(4) VALUE 0.
+       01  WS-CALLS                  PIC 9(4) VALUE 0.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           OPEN INPUT IN-FILE
+           PERFORM UNTIL WS-EOF = "Y"
+               READ IN-FILE
+                   AT END MOVE "Y" TO WS-EOF
+                   NOT AT END PERFORM 2000-RECORD
+               END-READ
+           END-PERFORM
+           CLOSE IN-FILE
+           STOP RUN.
+       2000-RECORD.
+           ADD 1 TO WS-COUNT
+           IF IN-REC(1:3) = "BAD"
+               PERFORM 9999-ABEND
+           END-IF
+           CALL "RCSUBP" USING WS-CALLS.
+       9999-ABEND.
+           MOVE 16 TO RETURN-CODE
+           STOP RUN.
+"""
+RCSUBP = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. RCSUBP.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-CALLS                  PIC 9(4).
+       PROCEDURE DIVISION USING LK-CALLS.
+           ADD 1 TO LK-CALLS
+           EXIT PROGRAM.
+"""
+SUITE_RCBATCH = """\
+       TESTSUITE TSTRCBAT 'A stop in a performed paragraph'
+       PROGRAM RCBATCH
+
+       WORKING-STORAGE SECTION.
+       01  T-BAD                     PIC 9 VALUE 0.
+
+       BEFORE-EACH
+           MOVE "N" TO WS-EOF
+           MOVE ZERO TO WS-COUNT WS-CALLS
+           MOCK FILE IN-FILE
+               ON READ
+                   EVALUATE CBLT-READ-COUNT
+                       WHEN 1 MOVE "GOOD1" TO IN-REC
+                       WHEN 2 MOVE "GOOD2" TO IN-REC
+                       WHEN 3 MOVE "GOOD3" TO IN-REC
+                       WHEN OTHER SET CBLT-AT-END TO TRUE
+                   END-EVALUATE
+                   IF CBLT-READ-COUNT = T-BAD
+                       MOVE "BAD" TO IN-REC(1:3)
+                   END-IF
+           END-MOCK
+       END-BEFORE
+
+       AFTER-EACH
+           MOVE 0 TO T-BAD
+       END-AFTER
+
+       TESTCASE 'a bad second record ends the step with 16'
+           MOVE 2 TO T-BAD
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           EXPECT WS-COUNT TO BE NUMERIC 2
+           EXPECT WS-CALLS TO BE NUMERIC 1
+           VERIFY STOP HAPPENED ONCE
+           VERIFY READ IN-FILE HAPPENED 2 TIMES
+           VERIFY CLOSE IN-FILE NEVER HAPPENED
+
+       TESTCASE 'three good records end the step with 0'
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+           EXPECT WS-COUNT TO BE NUMERIC 3
+           EXPECT WS-CALLS TO BE NUMERIC 3
+           VERIFY STOP HAPPENED ONCE
+           VERIFY CLOSE IN-FILE HAPPENED ONCE
+
+       TESTCASE 'two runs in one case: each one stops where it has to'
+           MOVE 1 TO T-BAD
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 1
+           EXPECT WS-CALLS TO BE NUMERIC 0
+           MOVE 3 TO T-BAD
+           MOVE ZERO TO WS-COUNT CBLT-HIT-TAB
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 3
+           EXPECT WS-CALLS TO BE NUMERIC 2
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+
+       TESTCASE 'the last case stops in the abend paragraph'
+           MOVE 1 TO T-BAD
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 1
+"""
+
+
+@scenario("STOP-PERF", "after a stop in a performed paragraph, reached from RUN, nothing of the program runs",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  a bad second record ends the step with 16  (6 asserts)",
+                  "PASS  three good records end the step with 0  (5 asserts)",
+                  "PASS  two runs in one case: each one stops where it has to  (5 asserts)",
+                  "PASS  the last case stops in the abend paragraph  (1 asserts)",
+                  "Cases: 4  Asserts: 17  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def stop_perf(p):
+    p.write("src/RCBATCH.cbl", RCBATCH)
+    p.write("src/RCSUBP.cbl", RCSUBP)
+    p.write("tests/RCBATCH.cblt", SUITE_RCBATCH)
+    check_rc_run(p)
+    # the driver calls the suite until it has run its last case
+    with open(os.path.join(p.root, "build", "CBLTDRV.cbl")) as fh:
+        assert 'CALL "TSTRCBAT" USING CBLT-CTX WS-MORE' in fh.read()
+
+
+@scenario("STOP-NEST", "a RUN inside a statement of the test case, in a program that stops, is an error", rc=2,
+          expect=("CBLT-E200", "tests/RCBATCH.cblt:7", "RUN inside another statement of the test case"))
+def stop_nest(p):
+    p.write("src/RCBATCH.cbl", RCBATCH)
+    p.write("src/RCSUBP.cbl", RCSUBP)
+    p.write("tests/RCBATCH.cblt", """\
+       TESTSUITE TSTRCBAT 'A stop in a performed paragraph'
+       PROGRAM RCBATCH
+
+       TESTCASE 'RUN inside an IF'
+           MOVE "Y" TO WS-EOF
+           IF WS-COUNT = 0
+               RUN
+           END-IF
+           EXPECT WS-COUNT TO BE NUMERIC 0
+""")
+
+
 # --- E1xx: project and profiles -----------------------------------------
 @scenario("E100", "no suite matches --filter", args=("test", "--filter", "ZZZ"), rc=2,
           expect=("CBLT-E100",))

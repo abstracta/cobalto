@@ -17,7 +17,7 @@ DRIVER_HEAD = """\
        01  CBLT-CTX.
            COPY CBLTCTX.
        01  WS-NAME                   PIC X(30).
-       01  WS-LINE                   PIC X(200).
+{more_ws}       01  WS-LINE                   PIC X(200).
        01  WS-I                      PIC 9(3).
        01  WS-TESTS                  PIC 9(5) VALUE 0.
        01  WS-ASSERTS                PIC 9(5) VALUE 0.
@@ -58,6 +58,21 @@ DRIVER_TEST = """\
            CALL "{name}" USING CBLT-CTX.
            PERFORM RUN-END.
 """
+DRIVER_MORE_WS = """\
+       01  WS-MORE                   PIC X.
+"""
+# An in-program suite whose RUN can reach a stop of the program: the stop
+# leaves the suite with EXIT PROGRAM, and the next call goes on after the
+# RUN. The suite sets WS-MORE to "N" when it has run its last case.
+DRIVER_TEST_AGAIN = """\
+           MOVE "{name}" TO WS-NAME.
+           PERFORM RUN-START.
+           MOVE "Y" TO WS-MORE.
+           PERFORM UNTIL WS-MORE = "N"
+               CALL "{name}" USING CBLT-CTX WS-MORE
+           END-PERFORM.
+           PERFORM RUN-END.
+"""
 DRIVER_TAIL = """\
 {cov_call}           MOVE SPACES TO WS-LINE.
            STRING "S|" WS-TESTS "|" WS-ASSERTS "|" WS-FAILS
@@ -96,10 +111,13 @@ DRIVER_TAIL = """\
 """
 
 
-def driver_source(suite_ids, results_path, results_org, coverage):
-    """Source of the driver that calls each suite and writes the results file."""
+def driver_source(suite_ids, results_path, results_org, coverage, again=()):
+    """Source of the driver that calls each suite and writes the results
+    file. again: the suites to call until they say they have finished."""
+    again = [n for n in suite_ids if n in again]
     return (DRIVER_HEAD.format(results_path=results_path, results_org=results_org,
-                               cov_ws=DRIVER_COV_WS if coverage else "")
-            + "".join(DRIVER_TEST.format(name=n) for n in suite_ids)
+                               cov_ws=DRIVER_COV_WS if coverage else "",
+                               more_ws=DRIVER_MORE_WS if again else "")
+            + "".join((DRIVER_TEST_AGAIN if n in again else DRIVER_TEST).format(name=n) for n in suite_ids)
             + DRIVER_TAIL.format(cov_call=DRIVER_COV_CALL if coverage else "",
                                  cov_para=DRIVER_COV_PARA if coverage else ""))

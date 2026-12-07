@@ -66,6 +66,9 @@ class CobolWriter:
         # True when the suite or the program under test uses RETURN-CODE:
         # the CALLs to Cobalto's library then keep its value (dsl.lib_call)
         self.keep_rc = False
+        # True for an in-program copy that a stop inside a RUN leaves: the
+        # driver calls it until it has run its last case (inprog.Generator)
+        self.resumable = False
 
     def a(self, text, origin=None):
         self._emit(AREA_A + text, origin)

@@ -263,6 +263,23 @@ class DriverTest(unittest.TestCase):
             with self.subTest(coverage=coverage):
                 text = driver_source(["TSTONE", "TSTTWO"], "build/cblt-results.txt", "LINE SEQUENTIAL", coverage)
                 self.assertEqual(dual_format_problems(text.splitlines()), [])
+                again = driver_source(["TSTONE", "TSTTWO"], "build/cblt-results.txt", "LINE SEQUENTIAL", coverage,
+                                      again={"TSTTWO"})
+                self.assertEqual(dual_format_problems(again.splitlines()), [])
+
+    def test_the_driver_calls_a_suite_again_only_when_asked(self):
+        plain = driver_source(["TSTONE", "TSTTWO"], "build/cblt-results.txt", "LINE SEQUENTIAL", False)
+        self.assertNotIn("WS-MORE", plain)
+        self.assertEqual(plain, driver_source(["TSTONE", "TSTTWO"], "build/cblt-results.txt", "LINE SEQUENTIAL",
+                                              False, again={"TSTOTHER"}))
+        lines = [ln.strip() for ln in driver_source(["TSTONE", "TSTTWO"], "build/cblt-results.txt",
+                                                    "LINE SEQUENTIAL", False, again={"TSTTWO"}).splitlines()]
+        self.assertIn("01  WS-MORE                   PIC X.", lines)
+        self.assertIn('CALL "TSTONE" USING CBLT-CTX.', lines)
+        call = lines.index('CALL "TSTTWO" USING CBLT-CTX WS-MORE')
+        self.assertEqual(lines[call - 2:call + 3],
+                         ['MOVE "Y" TO WS-MORE.', 'PERFORM UNTIL WS-MORE = "N"', lines[call], "END-PERFORM.",
+                          "PERFORM RUN-END."])
 
 
 class FreeFormatCopyTest(TempDirTestCase):

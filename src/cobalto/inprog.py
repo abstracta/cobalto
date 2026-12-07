@@ -10,6 +10,12 @@ Generates a copy of the program under test with the tests injected:
   - at the start of PROCEDURE DIVISION go CBLT-MAIN (which runs the
     cases and does EXIT PROGRAM without touching the original flow),
     CBLT-RESET, CBLT-BEFORE, CBLT-AFTER and one paragraph per case
+  - STOP RUN, GOBACK and EXIT PROGRAM of the original end the test
+    case, not the process. Reached from RUN, a stop leaves the copy
+    with EXIT PROGRAM, which ends every active PERFORM, and the driver
+    calls the copy again: it goes on at the paragraph after that RUN
+    (CBLT-R-n). The copy then takes a second parameter, CBLT-MORE,
+    that tells the driver when the last case has run
   - each mockable point (paragraph, CALL, file statement, EXEC SQL,
     ACCEPT FROM DATE/TIME) is rewritten as
         ADD 1 TO CBLT-HIT(c)
@@ -38,15 +44,19 @@ original PROGRAM-ID and LINKAGE.
 """
 import os
 import re
+import tempfile
 
 from . import coverage as covmod
-from .cobolgen import AREA_B, CobolWriter, cut, width
+from .cobolgen import AREA_A, AREA_B, CobolWriter, cut, open_source, width
 from .cobparse import Program, ParseError, VERBS, sql_is_declaration, sql_verb
 from .dsl import COUNTER_DIGITS, RC_SAVE, DslError, gen_expect, lib_call, suite_uses_return_code
 from .messages import CobaltoError, warn
 from .model import SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
 
 RC_STOP = "CBLT-RC-STOP"      # RETURN-CODE at the first stop of the case
+RESUME = "CBLT-RESUME"        # the RUN in progress: where the copy goes on when it is called again
+MORE = "CBLT-MORE"            # "N" when the copy has run its last case (see driver.DRIVER_TEST_AGAIN)
+RUN_MARK = "CBLT-RUN-MARK"    # stands for a RUN in nested_run
 FILE_OPS = ("READ", "WRITE", "REWRITE", "DELETE", "START", "OPEN", "CLOSE")
 CLOCK_KINDS = ("DATE", "DATE YYYYMMDD", "DAY", "DAY YYYYDDD", "DAY-OF-WEEK", "TIME")
 # What a precompiler checks after each SQL statement in the scope of an
@@ -207,6 +217,41 @@ def stop_status(p, st):
     return [p.tokens[k].text for k in range(j, end)] or ["1" if kind == "ERROR" else "0"]
 
 
+def nested_run(stmts, fmt):
+    """The line of the first RUN of a test case that is inside another
+    statement of the case (an IF, an inline PERFORM, a READ ... AT END), or
+    None. The statements of the case are read with the parser of the
+    programs, as the body of a paragraph, with each RUN as a MOVE of a
+    mark. A case the parser cannot read is left to the compiler."""
+    head = ([">>SOURCE FORMAT FREE"] if fmt == "free" else []) + [
+        AREA_A + "IDENTIFICATION DIVISION.", AREA_A + "PROGRAM-ID. CBLTCASE.",
+        AREA_A + "PROCEDURE DIVISION.", AREA_A + "CBLT-CASE."]
+    body = []
+    for _, kind, text in stmts:
+        if kind == "COBOL":
+            body.append(text)
+        elif kind == "RUN":
+            body.append(AREA_B + f"MOVE {RUN_MARK} TO {RUN_MARK}")
+        else:
+            body.append(AREA_B + "CONTINUE")
+    fd, path = tempfile.mkstemp(suffix=".cbl")
+    os.close(fd)
+    try:
+        with open_source(path, "w") as fh:
+            fh.write("\n".join(head + body + [AREA_B + "."]) + "\n")
+        try:
+            p = Program(path)
+        except ParseError:
+            return None
+    finally:
+        os.remove(path)
+    for st in p.statements:
+        if st.verb == "MOVE" and p.up(st.start + 1) == RUN_MARK:
+            if any(o.start < st.start < o.end for o in p.statements):
+                return stmts[st.line - len(head) - 1][0]
+    return None
+
+
 def entry_name(p):
     """Paragraph or section where the original flow enters; it is what
     RUN executes and what the classification considers 'the entry'."""
@@ -300,6 +345,10 @@ class Generator:
         self.guard_open = {}        # token idx -> ["IF CBLT-NOT-STOPPED"]: statements that follow a STOP
         self.guard_close = {}       # token idx (the period or the next statement) -> ["END-IF"]
         self.entry = None           # name of the entry paragraph or section of the original flow
+        # True when a RUN can reach a stop: the stop then leaves the copy with
+        # EXIT PROGRAM, and the driver calls it again to go on after the RUN
+        self.resumable = False
+        self.resume_points = 0      # RUNs emitted so far: each one has a paragraph CBLT-R-n after it
 
     # ------------------------------------------------------ targets
     def target(self, key):
@@ -324,6 +373,17 @@ class Generator:
                  and p.body_begin <= st.start < p.procedure_end and is_stop(p, st)]
         if stops:
             self.target(("STOP", ""))
+        runs = [c for c in s.cases if not c.ignored and any(kind == "RUN" for _, kind, _ in c.stmts)]
+        self.resumable = bool(stops) and bool(runs)
+        if self.resumable:
+            for c in runs:
+                line = nested_run(c.stmts, p.fmt)
+                if line is not None:
+                    raise DslError(line, "RUN inside another statement of the test case (an IF, an inline "
+                                         "PERFORM, a statement with no END-xxx above it): the program can "
+                                         "stop, and the test case goes on after RUN from a paragraph of its "
+                                         "own, which cannot be inside a statement. Write RUN at the top "
+                                         "level of the test case")
         # sites per target
         for t in self.targets.values():
             if t.kind == "PARAGRAPH":
@@ -451,8 +511,11 @@ class Generator:
     def collect_guards(self, stops):
         """After a rewritten STOP, the top-level statements that follow
         in the same paragraph run only if it did not stop:
-        IF CBLT-NOT-STOPPED ... END-IF. What follows in the paragraphs
-        that did the PERFORM is not guarded (documented limit)."""
+        IF CBLT-NOT-STOPPED ... END-IF. The guard is for a stop that a
+        test case reaches with a PERFORM of its own: what follows in the
+        paragraphs that did the PERFORM is not guarded (documented
+        limit). A stop reached from RUN does not need it: it leaves the
+        copy (emit_site)."""
         p = self.p
         for para in p.paragraphs:
             inside = [st for st in stops if para.body_start <= st.start < para.body_end]
@@ -784,6 +847,13 @@ class Generator:
                 w.b(f"MOVE RETURN-CODE TO {RC_STOP}", o, indent + 4)
                 w.b("END-IF", o, indent)
             w.b("SET CBLT-STOPPED TO TRUE", o, indent)
+            if self.resumable:
+                # inside a RUN the stop is a real one: EXIT PROGRAM ends every
+                # active PERFORM, as it does in a called program, and the driver
+                # calls the copy again, which goes on after the RUN (CBLT-R-n)
+                w.b(f"IF {RESUME} NOT = ZERO", o, indent)
+                w.b("EXIT PROGRAM", o, indent + 4)
+                w.b("END-IF", o, indent)
             return
         if not tgt.mocks:
             # VERIFY only: count and copy the statement as is
@@ -1017,7 +1087,16 @@ class Generator:
                     ("ZERO", "ZEROS", "ZEROES", "SPACE", "SPACES", "LOW-VALUE", "LOW-VALUES",
                      "HIGH-VALUE", "HIGH-VALUES", "QUOTE", "QUOTES", "NULL")):
                 back.append((arg, prm))
-        w.b(f"PERFORM {self.entry}", origin)
+        if self.resumable:
+            # a stop leaves the copy from inside this PERFORM; called again,
+            # the copy goes to the paragraph that follows (CBLT-RESUME-AT)
+            self.resume_points += 1
+            w.b(f"MOVE {self.resume_points} TO {RESUME}", origin)
+            w.b(f"PERFORM {self.entry}.", origin)
+            w.a(f"CBLT-R-{self.resume_points}.", origin)
+            w.b(f"MOVE ZERO TO {RESUME}", origin)
+        else:
+            w.b(f"PERFORM {self.entry}", origin)
         if self.keep_rc:
             w.b("IF CBLT-STOPPED", origin)
             w.b(f"MOVE {RC_STOP} TO RETURN-CODE", origin, 4)
@@ -1050,16 +1129,26 @@ class Generator:
         # records the break as a failure and dispatches the next case,
         # which would not be possible with a pending PERFORM.
         w.a("CBLT-MAIN.")
+        if self.resumable:
+            # the driver calls the copy until CBLT-DONE: a call that finds a
+            # RUN in progress comes back from a stop of the program
+            w.b(f"IF {RESUME} NOT = ZERO")
+            w.b("GO TO CBLT-RESUME-AT", None, 4)
+            w.b("END-IF")
         w.b("MOVE 1 TO CBLT-CASE-NR.")
         w.a("CBLT-DISPATCH.")
         self.emit_dispatch()
         w.a("CBLT-DONE.")
         if self.cov is not None:
             self.cov.emit_flush(w)
+        if self.resumable:
+            w.b(f'MOVE "N" TO {MORE}')
         if self.keep_rc:
             # the return code of the last case must not become the exit code of the test binary
             w.b("MOVE ZERO TO RETURN-CODE")
         w.b("EXIT PROGRAM.")
+        if self.resumable:
+            self.emit_resume_at()
         w.a("CBLT-RESET.")
         w.b(f"PERFORM VARYING CBLT-I FROM 1 BY 1 UNTIL CBLT-I > {max(1, self.nmodes)}")
         w.b("MOVE ZERO TO CBLT-MODE(CBLT-I)", None, 4)
@@ -1069,6 +1158,9 @@ class Generator:
         w.b("END-PERFORM")
         w.b("MOVE ZERO TO CBLT-READ-COUNT CBLT-WRITE-COUNT CBLT-CALL-COUNT")
         w.b("SET CBLT-NOT-AT-END TO TRUE")
+        if self.resumable:
+            # a case that fell off the end inside a RUN never reached CBLT-R-n
+            w.b(f"MOVE ZERO TO {RESUME}")
         if self.keep_rc:
             w.b(f"MOVE ZERO TO RETURN-CODE {RC_STOP}")
         w.b("SET CBLT-NOT-STOPPED TO TRUE.")
@@ -1103,6 +1195,21 @@ class Generator:
         for k in range(0, len(labels), 4):
             w.b(" ".join(labels[k:k + 4]), None, 4)
         w.b("DEPENDING ON CBLT-CASE-NR.", None, 4)
+
+    def emit_resume_at(self):
+        """CBLT-RESUME-AT: where a call that finds a RUN in progress goes
+        on, the paragraph after that RUN."""
+        w = self.w
+        total = sum(1 for c in self.s.cases if not c.ignored for _, kind, _ in c.stmts if kind == "RUN")
+        labels = [f"CBLT-R-{k}" for k in range(1, total + 1)]
+        w.a("CBLT-RESUME-AT.")
+        if len(labels) == 1:
+            w.b(f"GO TO {labels[0]}.")
+            return
+        w.b("GO TO")
+        for k in range(0, len(labels), 4):
+            w.b(" ".join(labels[k:k + 4]), None, 4)
+        w.b(f"DEPENDING ON {RESUME}.", None, 4)
 
     def emit_fell_off(self):
         """Last paragraph of the copy: only reached if the original flow
@@ -1148,6 +1255,8 @@ class Generator:
         w.b('05  CBLT-STOP-FLAG        PIC X VALUE "N".')
         w.b('88  CBLT-STOPPED      VALUE "Y".', None, 4)
         w.b('88  CBLT-NOT-STOPPED  VALUE "N".', None, 4)
+        if self.resumable:
+            w.b(f"05  {RESUME}           PIC 9(4) VALUE ZERO.")
         w.b("05  CBLT-MODE-TAB.")
         w.b(f"10  CBLT-MODE         PIC 9(3) OCCURS {max(1, self.nmodes)} TIMES.", None, 4)
         w.b("05  CBLT-HIT-TAB.")
@@ -1237,10 +1346,13 @@ class Generator:
         w.a("LINKAGE SECTION.")
         w.a("01  CBLT-CTX.")
         w.b("COPY CBLTCTX.")
+        if self.resumable:
+            w.a(f"01  {MORE}                 PIC X.")
         for no in tail[split:]:
             self.emit_line(no)
         # 6. PROCEDURE DIVISION
-        w.a("PROCEDURE DIVISION USING CBLT-CTX.", self.origin(proc_line))
+        w.resumable = self.resumable
+        w.a(f"PROCEDURE DIVISION USING CBLT-CTX{' ' + MORE if self.resumable else ''}.", self.origin(proc_line))
         self.last_line = T[p.procedure_body - 1].end_line
         if p.declaratives:
             self.emit_range(p.declaratives[0], p.declaratives[1])

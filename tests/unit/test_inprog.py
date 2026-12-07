@@ -1,5 +1,6 @@
 """Unit tests for cobalto.inprog: what the in-program copy does with
-RETURN-CODE, the VERIFY counters it keeps, and embedded SQL with an SQL
+RETURN-CODE, how a stop reached from RUN leaves the copy, the VERIFY
+counters it keeps, and embedded SQL with an SQL
 precompiler ("exec_sql": "precompiler") and without one ("mock"), how
 it fits text outside ASCII in 72 columns, which a compiler counts in
 bytes, how it keeps the bytes of a program that is not UTF-8, and what the
@@ -161,8 +162,9 @@ class InProgramReturnCodeTest(TempDirTestCase):
 
     def test_run_gives_back_the_return_code_of_the_first_stop(self):
         lines = self.generate(RC_PROGRAM, "RUN USING 500", "EXPECT RETURN-CODE TO BE NUMERIC 12")
-        run = lines.index("PERFORM MAIN-PARA")
-        self.assertEqual(lines[run + 1:run + 4], ["IF CBLT-STOPPED", f"MOVE {inprog.RC_STOP} TO RETURN-CODE", "END-IF"])
+        # the test case goes on at CBLT-R-1, after the stop left the copy
+        run = lines.index("CBLT-R-1.")
+        self.assertEqual(lines[run + 2:run + 5], ["IF CBLT-STOPPED", f"MOVE {inprog.RC_STOP} TO RETURN-CODE", "END-IF"])
 
     def test_without_return_code_a_stop_only_ends_the_case(self):
         lines = self.generate(PLAIN_PROGRAM, "RUN", "EXPECT WS-A TO BE NUMERIC 1")
@@ -193,6 +195,185 @@ class InProgramReturnCodeTest(TempDirTestCase):
     def test_checking_it_after_run_is_an_interface_case(self):
         self.generate(RC_PROGRAM, "RUN USING 500", "EXPECT RETURN-CODE TO BE NUMERIC 12")
         self.assertEqual(self.suite.cases[0].kind, "interface")
+
+
+# A made-up batch step that stops in a paragraph it performed: the main
+# paragraph has work of its own after the PERFORM, and a stop of its own.
+ABEND_PROGRAM = program_text("""
+    MAIN-PARA.
+        PERFORM 2000-RECORD
+        ADD 1 TO WS-A
+        STOP RUN.
+    2000-RECORD.
+        IF WS-A > 5
+            PERFORM 9999-ABEND
+        END-IF
+        ADD 10 TO WS-A.
+    9999-ABEND.
+        MOVE 16 TO WS-B
+        STOP RUN.
+""", data="""
+    01  WS-A                      PIC 9(3).
+    01  WS-B                      PIC 9(3).
+""", program_id="ABENDPRG")
+
+GUARDED_PROGRAM = program_text("""
+    MAIN-PARA.
+        PERFORM 9999-ABEND.
+    9999-ABEND.
+        IF WS-B = 0
+            STOP RUN
+        END-IF
+        MOVE 16 TO WS-B.
+""", data="""
+    01  WS-B                      PIC 9(3).
+""", program_id="GUARDED")
+
+NO_STOP_PROGRAM = program_text("""
+    MAIN-PARA.
+        ADD 1 TO WS-A.
+""", data="""
+    01  WS-A                      PIC 9(3).
+""", program_id="NOSTOP")
+
+
+def cases_text(program, *cases):
+    """A suite of program with one test case for each block of statements."""
+    text = f"TESTSUITE TSTSTOP 'Stops (in-program)'\nPROGRAM {program}\n"
+    for n, body in enumerate(cases, 1):
+        head = "IGNORE\n" if body.startswith("IGNORE\n") else ""
+        body = body[len(head):]
+        text += f"\n{head}TESTCASE 'case {n}'\n" + "\n".join("    " + ln for ln in body.splitlines()) + "\n"
+    return text
+
+
+class StopLeavesTheCopyTest(TempDirTestCase):
+    """A stop reached from RUN leaves the copy with EXIT PROGRAM, and the
+    driver calls the copy again to go on after the RUN (#53)."""
+
+    def generate(self, program, *cases):
+        prog_path, _ = self.write_cobol(program, "PROG.cbl")
+        name = re.search(r"PROGRAM-ID\. (\w+)", program).group(1)
+        self.suite_path = self.write("SUITE.cblt", fixed(cases_text(name, *cases)))
+        self.writer, _ = inprog.generate(parse_dsl(self.suite_path), prog_path, [])
+        return [ln.strip() for ln in self.writer.lines]
+
+    def test_each_stop_leaves_the_copy_when_a_run_is_in_progress(self):
+        lines = self.generate(ABEND_PROGRAM, "RUN\nEXPECT WS-A TO BE NUMERIC 10")
+        stops = [i for i, ln in enumerate(lines) if ln.startswith("SET CBLT-STOPPED TO TRUE")]
+        self.assertEqual(len(stops), 2)
+        for i in stops:
+            self.assertEqual([ln.rstrip(".") for ln in lines[i + 1:i + 4]],
+                             ["IF CBLT-RESUME NOT = ZERO", "EXIT PROGRAM", "END-IF"], lines[i:i + 4])
+
+    def test_run_marks_where_the_case_goes_on(self):
+        lines = self.generate(ABEND_PROGRAM, "RUN\nEXPECT WS-A TO BE NUMERIC 10")
+        run = lines.index("PERFORM MAIN-PARA.")
+        self.assertEqual(lines[run - 1:run + 3],
+                         ["MOVE 1 TO CBLT-RESUME", "PERFORM MAIN-PARA.", "CBLT-R-1.", "MOVE ZERO TO CBLT-RESUME"])
+
+    def test_a_call_that_finds_a_run_in_progress_goes_on_after_it(self):
+        lines = self.generate(ABEND_PROGRAM, "RUN\nEXPECT WS-A TO BE NUMERIC 10")
+        main = lines.index("CBLT-MAIN.")
+        self.assertEqual(lines[main + 1:main + 5],
+                         ["IF CBLT-RESUME NOT = ZERO", "GO TO CBLT-RESUME-AT", "END-IF", "MOVE 1 TO CBLT-CASE-NR."])
+        at = lines.index("CBLT-RESUME-AT.")
+        self.assertEqual(lines[at + 1], "GO TO CBLT-R-1.")
+
+    def test_several_runs_are_told_apart_by_number(self):
+        lines = self.generate(ABEND_PROGRAM, "RUN\nMOVE 9 TO WS-A\nRUN", "RUN")
+        at = lines.index("CBLT-RESUME-AT.")
+        self.assertEqual(lines[at + 1:at + 4],
+                         ["GO TO", "CBLT-R-1 CBLT-R-2 CBLT-R-3", "DEPENDING ON CBLT-RESUME."])
+        for n in (1, 2, 3):
+            self.assertEqual(lines.count(f"CBLT-R-{n}."), 1)
+            self.assertEqual(lines.count(f"MOVE {n} TO CBLT-RESUME"), 1)
+
+    def test_the_run_of_an_ignored_case_gets_no_paragraph(self):
+        lines = self.generate(ABEND_PROGRAM, "IGNORE\nRUN", "RUN")
+        at = lines.index("CBLT-RESUME-AT.")
+        self.assertEqual(lines[at + 1], "GO TO CBLT-R-1.")
+        self.assertNotIn("CBLT-R-2.", lines)
+
+    def test_the_copy_tells_the_driver_when_it_has_finished(self):
+        lines = self.generate(ABEND_PROGRAM, "RUN")
+        self.assertTrue(self.writer.resumable)
+        self.assertIn("PROCEDURE DIVISION USING CBLT-CTX CBLT-MORE.", lines)
+        self.assertIn("01  CBLT-MORE                 PIC X.", lines)
+        done = lines.index("CBLT-DONE.")
+        self.assertEqual(lines[done + 1:done + 3], ['MOVE "N" TO CBLT-MORE', "EXIT PROGRAM."])
+
+    def test_each_case_starts_with_no_run_in_progress(self):
+        # a case that fell off the end inside a RUN never reached CBLT-R-n
+        lines = self.generate(ABEND_PROGRAM, "RUN")
+        self.assertIn("05  CBLT-RESUME           PIC 9(4) VALUE ZERO.", lines)
+        reset = lines.index("CBLT-RESET.")
+        self.assertIn("MOVE ZERO TO CBLT-RESUME", lines[reset:lines.index("CBLT-BEFORE.")])
+
+    def test_a_stop_reached_with_a_perform_of_the_case_keeps_its_guard(self):
+        # the statements after the PERFORM of 9999-ABEND are not guarded, in
+        # 2000-RECORD or in MAIN-PARA: the documented limit, without RUN
+        lines = self.generate(ABEND_PROGRAM, "PERFORM 2000-RECORD\nEXPECT WS-A TO BE NUMERIC 10")
+        self.assertFalse(self.writer.resumable)
+        text = "\n".join(lines)
+        for word in ("CBLT-RESUME", "CBLT-MORE", "EXIT PROGRAM\n"):
+            self.assertNotIn(word, text)
+        self.assertIn("PROCEDURE DIVISION USING CBLT-CTX.", lines)
+        self.assertEqual(lines.count("SET CBLT-STOPPED TO TRUE."), 2)
+
+    def test_a_program_with_no_stop_is_not_called_again(self):
+        lines = self.generate(NO_STOP_PROGRAM, "RUN\nEXPECT WS-A TO BE NUMERIC 1")
+        self.assertFalse(self.writer.resumable)
+        self.assertIn("PERFORM MAIN-PARA", lines)
+        self.assertNotIn("CBLT-RESUME", "\n".join(lines))
+
+    def test_the_guards_of_the_paragraph_stay(self):
+        # RUN and a PERFORM of the case can be in one suite: the guard after
+        # a stop is what the second one relies on
+        lines = self.generate(GUARDED_PROGRAM, "RUN", "PERFORM 9999-ABEND")
+        stop = max(i for i, ln in enumerate(lines) if ln == "EXIT PROGRAM")
+        self.assertEqual(lines[stop + 1:stop + 5], ["END-IF", "END-IF", "IF CBLT-NOT-STOPPED", "MOVE 16 TO WS-B"])
+
+    def assert_nested(self, case, line_of_run):
+        with self.assertRaises(inprog.DslError) as raised:
+            self.generate(ABEND_PROGRAM, case)
+        self.assertEqual(raised.exception.code, "E200")
+        self.assertEqual(raised.exception.kw["line"], line_of_run)
+        self.assertIn("RUN inside another statement of the test case", raised.exception.message)
+
+    def test_a_run_inside_a_statement_of_the_case_is_an_error(self):
+        # the case starts at line 4 of the suite, and its body at line 5
+        for name, case, line in (
+                ("IF with END-IF", "IF WS-A = 0\n    RUN\nEND-IF", 6),
+                ("ELSE", "IF WS-A = 0\n    CONTINUE\nELSE\n    RUN\nEND-IF", 8),
+                ("IF closed by the period", "IF WS-A = 0\n    RUN.", 6),
+                ("an IF above with no END-IF", "IF WS-A = 0\n    MOVE 1 TO WS-B\nRUN", 7),
+                ("inline PERFORM", "PERFORM 2 TIMES\n    RUN\nEND-PERFORM", 6),
+                ("EVALUATE", "EVALUATE WS-A\n    WHEN 0\n        RUN\nEND-EVALUATE", 7),
+                ("the second RUN", "RUN\nIF WS-A = 0\n    RUN\nEND-IF", 7)):
+            with self.subTest(name):
+                self.assert_nested(case, line)
+
+    def test_a_run_at_the_top_level_of_the_case_is_not(self):
+        for name, case in (
+                ("after a closed IF", "IF WS-A = 0\n    MOVE 1 TO WS-B\nEND-IF\nRUN"),
+                ("after a period", "IF WS-A = 0\n    MOVE 1 TO WS-B.\nRUN"),
+                ("after a statement in two lines", "MOVE 1\n    TO WS-B\nRUN\nEXPECT WS-B TO BE NUMERIC 16"),
+                ("after a MOCK and an EXPECT", "MOCK PARAGRAPH 2000-RECORD\n    CONTINUE\nEND-MOCK\n"
+                                               "EXPECT WS-B TO BE NUMERIC 0\nRUN"),
+                ("before an IF", "RUN\nIF WS-A = 0\n    MOVE 1 TO WS-B\nEND-IF")):
+            with self.subTest(name):
+                self.assertIn("CBLT-R-1.", self.generate(ABEND_PROGRAM, case))
+
+    def test_a_run_inside_a_statement_is_fine_when_the_program_never_stops(self):
+        lines = self.generate(NO_STOP_PROGRAM, "IF WS-A = 0\n    RUN\nEND-IF")
+        self.assertIn("PERFORM MAIN-PARA", lines)
+
+    def test_nested_run_reads_a_case_of_a_free_format_program(self):
+        stmts = parse_dsl(self.write("FREE.cblt", fixed(cases_text(
+            "ABENDPRG", "IF WS-A = 0\n    RUN\nEND-IF\nRUN")))).cases[0].stmts
+        self.assertEqual(inprog.nested_run(stmts, "free"), 6)
+        self.assertIsNone(inprog.nested_run(stmts[3:], "free"))
 
 
 # A made-up program with one target of each kind that a VERIFY counts

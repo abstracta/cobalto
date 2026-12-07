@@ -77,6 +77,7 @@ A `MOCK` applies only to the `TESTCASE` that declares it, or to all of them if i
 - `RUN` executes the whole original flow through its entry (the first paragraph or section of the `PROCEDURE DIVISION`).
 - `RUN USING a b c` sets by position the items of `PROCEDURE DIVISION USING` and on return copies back those that are fields, like a `CALL ... BY REFERENCE`. A literal or a figurative constant only goes in.
 - `RUN` executes only the entry. If the main flow falls from one paragraph into the next without a `PERFORM`, use `PERFORM entry THRU last`.
+- Write `RUN` as a statement of its own at the top level of the case, never inside an `IF` or an inline `PERFORM`.
 
 ## Examples
 
@@ -152,7 +153,10 @@ Internal case on a paragraph, with the `CALL` mocked:
 - Literals joined with `&` work in-program, in both formats. Two cases stop the build with `CBLT-E406`, and both are fixed in the program: a `MOCK CALL` or `VERIFY CALL` on a program with `CALL "A" & "B"` (write the name as one literal), and a literal with a prefix, such as `X"..."`, too long for a line of the free-format copy (split it with `&`).
 - There are no transitive mocks: a `CALL` inside B while A is under test is not mocked; B is tested with its own suite.
 - A `SORT` or `MERGE` with `USING` or `GIVING` reads and writes the real files, even with a `MOCK FILE` on them (`CBLT-W312`). To feed a sort from a test, mock the file its `INPUT PROCEDURE` reads.
-- After a `STOP` the protection is per paragraph: the calling paragraph goes on with whatever it has after the `PERFORM` that stopped. That is why an interface case looks at what came out, not at what happened after the `STOP`.
+- After a `STOP RUN`, `GOBACK` or `EXIT PROGRAM` reached from `RUN`, nothing else of the program runs, as in production, also when the stop is in a paragraph called with `PERFORM` (an abend paragraph): fields, `VERIFY` counts and `RETURN-CODE` are those of the moment of the stop. With Cobalto 0.8.0 the calling paragraph went on after its `PERFORM`.
+- Reached from a `PERFORM` that the case does itself, a stop only protects its own paragraph: the calling paragraph goes on with whatever it has after the `PERFORM` that stopped. To test a flow that stops in a paragraph it performed, enter it with `RUN`.
+- In a program that has a stop, `RUN` goes at the top level of the case: not inside an `IF`, an inline `PERFORM` or another statement, and not after a statement that still needs its `END-xxx` or its period (`CBLT-E200` otherwise).
+- A real file that the program had open when it stopped stays open: mock it, or `CLOSE` it in the case after `RUN`, or the next case that opens it ends the suite with an error.
 - Embedded SQL depends on the profile's `exec_sql`. With `"mock"` (the built-in GnuCOBOL profiles), there is no precompiler and no database: the copy writes its own `SQLCA`, reads `INCLUDE member` as a `COPY`, and a statement reached with no `MOCK SQL` fails the case and ends it (`CBLT-W310`), so each case mocks every SQL statement it goes through, `COMMIT` and `ROLLBACK` included (an empty block is a success). The original program is left out of the build (`CBLT-W309`), so an external suite cannot call it: one that does `CALL 'literal'` on it is left out of the run and counts as an error (`CBLT-W311`); test the program with an in-program suite instead. With `"precompiler"`, the original `EXEC SQL` stays in the branch without a mock, the copy needs the project's precompiler, and `SQLCA` must be declared by the program.
 - The classification of cases is syntactic: a `WORKING-STORAGE` field that the program uses as an output by convention counts as internal.
 - Reserved names that Cobalto adds and that should not be reused: everything that starts with `CBLT-`.

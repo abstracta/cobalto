@@ -59,13 +59,13 @@ def kinds(junit):
 print("1. Local suites: GUARD (guards, 60-character name), SECTS (sections, multi-line, file) and FALLS (fall-through)")
 rc, out = run_cli(HERE, "--coverage")
 check(rc == 0, "exit 0")
-check(re.search(r"^Cases: 11\s+Asserts: 44\s+Failures: 0\s+Skipped: 0\s+Errors: 0", out, re.M) is not None,
-      "11 test cases, 44 asserts, 0 failures")
+check(re.search(r"^Cases: 12\s+Asserts: 48\s+Failures: 0\s+Skipped: 0\s+Errors: 0", out, re.M) is not None,
+      "12 test cases, 48 asserts, 0 failures")
 check("(GUARD)  paragraphs 2/2  statements 13/13" in out, "GUARD: 13/13 statements and 2/2 paragraphs")
 check("(SECTS)  paragraphs 3/3  statements 22/22" in out and "branches 8/8" in out,
       "SECTS: 22/22 statements and 8/8 branches")
 check("(FALLS)  paragraphs 2/2  statements 3/3" in out, "FALLS: 3/3 statements")
-check("Interface cases: 1  internal: 10" in out, "classification: 1 interface case, 10 internal cases")
+check("Interface cases: 1  internal: 11" in out, "classification: 1 interface case, 11 internal cases")
 t = kinds(os.path.join(HERE, "build", "junit.xml"))
 check(t.get(("TSTGUARD", "solely through the interface: it stops once and nothing more")) == "interface",
       "the test case that only uses RUN, CBLT-STOPPED and VERIFY STOP is an interface case in the JUnit")
@@ -79,6 +79,15 @@ check(guard.count("IF CBLT-NOT-STOPPED") == 6 and "SET CBLT-STOPPED TO TRUE" in 
 sects = open(os.path.join(HERE, "build", "TSTSECTS.cbl")).read()
 check(sects.count("IF CBLT-NOT-STOPPED") == 8, "SECTS: 8 guards in the copy (7 in 0000-START, 1 in 1000-CHECK)")
 check("PERFORM MAIN" in sects, "RUN on SECTS executes the entry SECTION (PERFORM MAIN)")
+# a stop reached from RUN leaves the copy, and the driver calls it again (#53)
+leaves = r"IF CBLT-RESUME NOT = ZERO\n +EXIT PROGRAM\n"
+check(len(re.findall(leaves, sects)) == 3 and len(re.findall(leaves, guard)) == 3,
+      "GUARD and SECTS: each of their 3 stops leaves the copy when a RUN is in progress")
+check(sects.count("CBLT-R-") == 2 * 5 and "PROCEDURE DIVISION USING CBLT-CTX CBLT-MORE." in sects,
+      "SECTS: a paragraph to go on from after each of its 5 RUNs, and CBLT-MORE for the driver")
+driver = open(os.path.join(HERE, "build", "CBLTDRV.cbl")).read()
+for name in ("TSTGUARD", "TSTSECTS", "TSTFALLS"):
+    check(f'CALL "{name}" USING CBLT-CTX WS-MORE' in driver, f"the driver calls {name} until it has finished")
 for name, text in (("TSTGUARD", guard), ("TSTSECTS", sects)):
     check(all(len(l) <= 72 for l in text.splitlines()), f"{name}: no generated line goes past column 72")
 
