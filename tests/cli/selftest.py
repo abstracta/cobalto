@@ -1669,6 +1669,126 @@ def stop_nest(p):
 """)
 
 
+# A made-up program that stops from inside the input procedure and the
+# output procedure of a SORT, through its abend paragraph.
+SORTSTOP = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SORTSTOP.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT SORT-WORK ASSIGN TO "SORTWK".
+       DATA DIVISION.
+       FILE SECTION.
+       SD  SORT-WORK.
+       01  SORT-REC.
+           05  SORT-KEY              PIC 9(3).
+       WORKING-STORAGE SECTION.
+       01  WS-MODE                   PIC X VALUE "N".
+       01  WS-I                      PIC 9(3) VALUE 0.
+       01  WS-RELEASED               PIC 9(3) VALUE 0.
+       01  WS-RETURNED               PIC 9(3) VALUE 0.
+       01  WS-FIRST                  PIC 9(3) VALUE 0.
+       01  WS-AFTER                  PIC 9(3) VALUE 0.
+       01  WS-EOF                    PIC X VALUE "N".
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           SORT SORT-WORK ON ASCENDING KEY SORT-KEY
+               INPUT PROCEDURE 1000-FEED
+               OUTPUT PROCEDURE 2000-DRAIN
+           ADD 1 TO WS-AFTER
+           STOP RUN.
+       1000-FEED.
+           PERFORM VARYING WS-I FROM 5 BY -1 UNTIL WS-I < 1
+               IF WS-MODE = "I" AND WS-I = 3
+                   PERFORM 9999-ABEND
+               END-IF
+               MOVE WS-I TO SORT-KEY
+               RELEASE SORT-REC
+               ADD 1 TO WS-RELEASED
+           END-PERFORM.
+       2000-DRAIN.
+           PERFORM UNTIL WS-EOF = "Y"
+               RETURN SORT-WORK
+                   AT END MOVE "Y" TO WS-EOF
+                   NOT AT END
+                       ADD 1 TO WS-RETURNED
+                       IF WS-RETURNED = 1
+                           MOVE SORT-KEY TO WS-FIRST
+                       END-IF
+                       IF WS-MODE = "O" AND WS-RETURNED = 2
+                           PERFORM 9999-ABEND
+                       END-IF
+               END-RETURN
+           END-PERFORM.
+       9999-ABEND.
+           MOVE 16 TO RETURN-CODE
+           STOP RUN.
+"""
+SUITE_SORTSTOP = """\
+       TESTSUITE TSTSORT 'A stop inside a SORT procedure'
+       PROGRAM SORTSTOP
+
+       BEFORE-EACH
+           MOVE "N" TO WS-MODE WS-EOF
+           MOVE ZERO TO WS-RELEASED WS-RETURNED WS-FIRST WS-AFTER
+       END-BEFORE
+
+       TESTCASE 'no stop: five records sorted'
+           RUN
+           EXPECT WS-RELEASED TO BE NUMERIC 5
+           EXPECT WS-RETURNED TO BE NUMERIC 5
+           EXPECT WS-FIRST TO BE NUMERIC 1
+           EXPECT WS-AFTER TO BE NUMERIC 1
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'stop in the input procedure'
+           MOVE "I" TO WS-MODE
+           RUN
+           EXPECT WS-RELEASED TO BE NUMERIC 2
+           EXPECT WS-RETURNED TO BE NUMERIC 0
+           EXPECT WS-AFTER TO BE NUMERIC 0
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'after it, a sort with no stop still works'
+           RUN
+           EXPECT WS-RELEASED TO BE NUMERIC 5
+           EXPECT WS-RETURNED TO BE NUMERIC 5
+           EXPECT WS-FIRST TO BE NUMERIC 1
+
+       TESTCASE 'stop in the output procedure'
+           MOVE "O" TO WS-MODE
+           RUN
+           EXPECT WS-RELEASED TO BE NUMERIC 5
+           EXPECT WS-RETURNED TO BE NUMERIC 2
+           EXPECT WS-AFTER TO BE NUMERIC 0
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'after it, a sort with no stop still works too'
+           RUN
+           EXPECT WS-RELEASED TO BE NUMERIC 5
+           EXPECT WS-RETURNED TO BE NUMERIC 5
+           EXPECT WS-FIRST TO BE NUMERIC 1
+           EXPECT WS-AFTER TO BE NUMERIC 1
+"""
+
+
+@scenario("STOP-SORT", "a stop inside the input or the output procedure of a SORT, reached from RUN, ends it "
+          "there, and the next SORT works",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  stop in the input procedure  (5 asserts)",
+                  "PASS  after it, a sort with no stop still works  (3 asserts)",
+                  "PASS  stop in the output procedure  (5 asserts)",
+                  "PASS  after it, a sort with no stop still works too  (4 asserts)",
+                  "Cases: 5  Asserts: 22  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def stop_sort(p):
+    p.write("src/SORTSTOP.cbl", SORTSTOP)
+    p.write("tests/SORTSTOP.cblt", SUITE_SORTSTOP)
+    check_rc_run(p)
+
+
 # --- E1xx: project and profiles -----------------------------------------
 @scenario("E100", "no suite matches --filter", args=("test", "--filter", "ZZZ"), rc=2,
           expect=("CBLT-E100",))
