@@ -125,6 +125,8 @@ def gen_inprogram(s, cfg, coverage, gen, exec_sql=EXEC_SQL_MODES[0]):
     prog_path = resolve_program(s.program, cfg, s.file)
     w, plan = inprog.generate(s, prog_path, copy_dirs_of(cfg), with_coverage=coverage, exec_sql=exec_sql)
     gen.inprog[s.id] = os.path.basename(prog_path)
+    if w.resumable:
+        gen.resumable.add(s.id)
     if plan is not None:
         gen.cov_map.setdefault(plan.name, plan.to_json(prog_path))
     return w, prog_path
@@ -344,5 +346,6 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
         gen.sources = instrument_sources(cfg, gen.sources, gen)
     gen.driver = os.path.join(build, "CBLTDRV.cbl")
     with open_source(gen.driver, "w") as fh:
-        fh.write(driver_source([s.id for s in gen.suites], prof["results_path"], prof["results_org"], coverage))
+        fh.write(driver_source([s.id for s in gen.suites], prof["results_path"], prof["results_org"], coverage,
+                               again=gen.resumable))
     return gen

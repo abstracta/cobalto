@@ -117,7 +117,7 @@ These are constants in the COBOL, chosen to be comfortable. Raising one costs me
 
 ## 4. The driver and the results protocol
 
-The CLI generates `build/CBLTDRV.cbl`. For each suite the driver calls `CBLTINI`, writes a `T` record, calls the suite with `CBLT-CTX`, and then dumps the log.
+The CLI generates `build/CBLTDRV.cbl`. For each suite the driver calls `CBLTINI`, writes a `T` record, calls the suite with `CBLT-CTX`, and then dumps the log. A suite that a stop can leave in the middle of a test case (6.4) is called in a loop, with a second parameter that it sets when its last case has run.
 
 | Record | Meaning |
 |---|---|
@@ -178,7 +178,7 @@ It does not validate syntax or resolve types, and when it meets something it doe
 `build/<suite>.cbl` is built like this:
 
 1. The source up to `WORKING-STORAGE` is copied line by line, with `COPY` expanded and the `PROGRAM-ID` renamed to the id of the suite. The original keeps its name and is still compiled, so external and in-program suites of the same program live in one executable.
-2. The `LINKAGE` items of the original move to `WORKING-STORAGE`, where test cases can set them. Cobalto's control items and the suite's own `WORKING-STORAGE` follow. The only `LINKAGE` left is `CBLT-CTX`, and the header becomes `PROCEDURE DIVISION USING CBLT-CTX`. For the driver, an in-program copy is one more suite.
+2. The `LINKAGE` items of the original move to `WORKING-STORAGE`, where test cases can set them. Cobalto's control items and the suite's own `WORKING-STORAGE` follow. The only `LINKAGE` left is `CBLT-CTX`, and the header becomes `PROCEDURE DIVISION USING CBLT-CTX` (with a second item, `CBLT-MORE`, when a stop can leave the copy, 6.4). For the driver, an in-program copy is one more suite.
 3. At the start of the `PROCEDURE DIVISION`, after `DECLARATIVES` if any, go the test paragraphs: a dispatcher, a reset, the before and after blocks, and one paragraph per test case.
 4. The rest of the program is copied line by line, except for the points that are rewritten.
 
@@ -216,7 +216,15 @@ By kind of target:
 
 Testing a batch program as a whole inside a copy raises three problems.
 
-**`STOP RUN` would end the process.** In the copy, `STOP RUN`, `GOBACK` and `EXIT PROGRAM` are rewritten to count the stop and set a flag. Then the statements that follow in the same paragraph are wrapped in a guard, `IF CBLT-NOT-STOPPED ... END-IF`, so that the paragraph does nothing else. Jumping out with `GO TO` was considered and discarded: leaving the range of an active `PERFORM` is valid COBOL but leaves the runtime's `PERFORM` stack pointing at a paragraph that will run again later. The guard is per paragraph: what a calling paragraph does after its `PERFORM` returns still runs, unless it has a stop of its own above.
+**`STOP RUN` would end the process.** In the copy, `STOP RUN`, `GOBACK` and `EXIT PROGRAM` are rewritten to count the stop and set a flag. What has to follow is nothing: in production no statement of the program runs after a stop, wherever it is, and a batch program usually stops in a paragraph it performed, its abend paragraph. Three ways to get there were considered.
+
+- *Jumping out with `GO TO`*, to the end of the test case. Leaving the range of an active `PERFORM` is valid COBOL, but the runtime still holds that `PERFORM`: with GnuCOBOL 3.2, a thousand such jumps in one call end in `stack overflow, possible PERFORM depth exceeded`, or in a segmentation fault without the runtime checks. A suite is one call, so the jumps of all its cases add up.
+- *Guarding what can run after a stop*, with `IF CBLT-NOT-STOPPED ... END-IF`. Within the paragraph of the stop this is simple, and the copy does it. Beyond it, the guard would have to cover what follows every `PERFORM` that can reach a stop, the loops around it and the paragraphs the flow can fall into, which means computing the flow of the program from its `PERFORM`s and `GO TO`s. Whatever that analysis misses (`ALTER`, `GO TO ... DEPENDING ON`, a fall-through) is a test case that reads work production never does, with no message.
+- *Leaving the copy*, which is what the copy does when the stop is reached from `RUN`. The rewritten stop does a real `EXIT PROGRAM`. The copy is a called program, and for a called program the runtime ends every active `PERFORM` on `EXIT PROGRAM`: a subprogram that returns from its abend paragraph is everyday COBOL. The driver then calls the copy again, and the copy goes on with the test case after the `RUN`. `WORKING-STORAGE` is kept from one call to the next, so the case reads the fields, the counters and the return code as the stop left them.
+
+So `RUN` stores a number in `CBLT-RESUME` and is followed by a paragraph of its own, `CBLT-R-n`. A stop does `EXIT PROGRAM` when `CBLT-RESUME` is not zero. The copy starts by looking at `CBLT-RESUME`, and when a `RUN` is in progress it goes to that paragraph with `GO TO ... DEPENDING ON`. The copy takes a second parameter, `CBLT-MORE`, and sets it to `"N"` after its last case; the driver calls it until then (section 4). A `RUN` therefore has to be at the top level of its test case, because a paragraph cannot start inside a statement: the generator reads the statements of the case with the parser of 6.1 and rejects a nested `RUN` (`CBLT-E200`) instead of letting the period that ends the `PERFORM` close an `IF` of the case. Only a suite with a `RUN`, on a program with a stop, gets any of this: every other copy, and its call in the driver, are the same as before.
+
+A stop that a test case reaches with a `PERFORM` of its own cannot leave the copy, because the case is plain COBOL and there is no known place to come back to. There the guard is all there is, and it is per paragraph: what a calling paragraph does after its `PERFORM` returns still runs, unless it has a stop of its own above. Verified with GnuCOBOL 3.2 on macOS; with the other compilers it is not verified.
 
 **The entry point.** `RUN [USING a b c]` moves the arguments to the items of the original `USING`, performs the paragraph or section where the original flow starts, and moves back the arguments that are fields, which gives the semantics of `CALL ... BY REFERENCE`.
 
@@ -255,11 +263,10 @@ A program inside such a flow can be tested on its own. The flow as a whole needs
 
 The line follows from the goal in section 1. A suite runs with the compiler a team already has, and keeps running when the program moves to another compiler or platform. The program is the part that is COBOL everywhere. JCL belongs to the IBM mainframe and to the environments that emulate it, a batch job on OpenVMS is a DCL procedure, a scheduler is a product with its own job definitions, and a transfer depends on the network between two machines. Testing them would tie a suite to one platform and one product, which is what the profile keeps out of the core. The return code and the files a program writes are where it meets its job, so that is where a suite checks it. Whether the job then does the right thing with them is a question for the tools of that platform.
 
-Within that line, three things are still open:
+Within that line, two things are still open:
 
 - **A program tested as a job step**, with fixture files in, golden files out and its return code. Today a suite writes each input record as code in a `MOCK FILE`, and captures the records the program writes to check them with asserts of its own. The design is in [batch-step-tests.md](proposals/batch-step-tests.md) and the work in [#38](https://github.com/abstracta/cobalto/issues/38).
 - **The files of a `SORT` or `MERGE` with `USING` or `GIVING`** are real files, and the copy warns about a `MOCK FILE` on them (6.6). Making them mockable is [#50](https://github.com/abstracta/cobalto/issues/50).
-- **A stop in a paragraph reached with `PERFORM`.** The guard after a stop is per paragraph (6.4), so when a program stops in a paragraph it performed, such as an abend paragraph, the paragraph that called it goes on. After `RUN`, the fields and the `VERIFY` counts can show work that production never does. `RETURN-CODE` is the exception: it holds the value at the first stop. The rest is [#53](https://github.com/abstracta/cobalto/issues/53).
 
 ## 7. Portable coverage
 

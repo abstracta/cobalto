@@ -1520,6 +1520,275 @@ def rc_in(p):
     check_rc_run(p)
 
 
+# A made-up batch step that stops in a paragraph it performed, the usual
+# abend paragraph: production reads no record after the bad one (#53).
+RCBATCH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. RCBATCH.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT IN-FILE ASSIGN TO "INFILE"
+               ORGANIZATION IS LINE SEQUENTIAL.
+       DATA DIVISION.
+       FILE SECTION.
+       FD  IN-FILE.
+       01  IN-REC                    PIC X(10).
+       WORKING-STORAGE SECTION.
+       01  WS-EOF                    PIC X VALUE "N".
+       01  WS-COUNT                  PIC 9(4) VALUE 0.
+       01  WS-CALLS                  PIC 9(4) VALUE 0.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           OPEN INPUT IN-FILE
+           PERFORM UNTIL WS-EOF = "Y"
+               READ IN-FILE
+                   AT END MOVE "Y" TO WS-EOF
+                   NOT AT END PERFORM 2000-RECORD
+               END-READ
+           END-PERFORM
+           CLOSE IN-FILE
+           STOP RUN.
+       2000-RECORD.
+           ADD 1 TO WS-COUNT
+           IF IN-REC(1:3) = "BAD"
+               PERFORM 9999-ABEND
+           END-IF
+           CALL "RCSUBP" USING WS-CALLS.
+       9999-ABEND.
+           MOVE 16 TO RETURN-CODE
+           STOP RUN.
+"""
+RCSUBP = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. RCSUBP.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-CALLS                  PIC 9(4).
+       PROCEDURE DIVISION USING LK-CALLS.
+           ADD 1 TO LK-CALLS
+           EXIT PROGRAM.
+"""
+SUITE_RCBATCH = """\
+       TESTSUITE TSTRCBAT 'A stop in a performed paragraph'
+       PROGRAM RCBATCH
+
+       WORKING-STORAGE SECTION.
+       01  T-BAD                     PIC 9 VALUE 0.
+
+       BEFORE-EACH
+           MOVE "N" TO WS-EOF
+           MOVE ZERO TO WS-COUNT WS-CALLS
+           MOCK FILE IN-FILE
+               ON READ
+                   EVALUATE CBLT-READ-COUNT
+                       WHEN 1 MOVE "GOOD1" TO IN-REC
+                       WHEN 2 MOVE "GOOD2" TO IN-REC
+                       WHEN 3 MOVE "GOOD3" TO IN-REC
+                       WHEN OTHER SET CBLT-AT-END TO TRUE
+                   END-EVALUATE
+                   IF CBLT-READ-COUNT = T-BAD
+                       MOVE "BAD" TO IN-REC(1:3)
+                   END-IF
+           END-MOCK
+       END-BEFORE
+
+       AFTER-EACH
+           MOVE 0 TO T-BAD
+       END-AFTER
+
+       TESTCASE 'a bad second record ends the step with 16'
+           MOVE 2 TO T-BAD
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           EXPECT WS-COUNT TO BE NUMERIC 2
+           EXPECT WS-CALLS TO BE NUMERIC 1
+           VERIFY STOP HAPPENED ONCE
+           VERIFY READ IN-FILE HAPPENED 2 TIMES
+           VERIFY CLOSE IN-FILE NEVER HAPPENED
+
+       TESTCASE 'three good records end the step with 0'
+           RUN
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+           EXPECT WS-COUNT TO BE NUMERIC 3
+           EXPECT WS-CALLS TO BE NUMERIC 3
+           VERIFY STOP HAPPENED ONCE
+           VERIFY CLOSE IN-FILE HAPPENED ONCE
+
+       TESTCASE 'two runs in one case: each one stops where it has to'
+           MOVE 1 TO T-BAD
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 1
+           EXPECT WS-CALLS TO BE NUMERIC 0
+           MOVE 3 TO T-BAD
+           MOVE ZERO TO WS-COUNT CBLT-HIT-TAB
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 3
+           EXPECT WS-CALLS TO BE NUMERIC 2
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+
+       TESTCASE 'the last case stops in the abend paragraph'
+           MOVE 1 TO T-BAD
+           RUN
+           EXPECT WS-COUNT TO BE NUMERIC 1
+"""
+
+
+@scenario("STOP-PERF", "after a stop in a performed paragraph, reached from RUN, nothing of the program runs",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  a bad second record ends the step with 16  (6 asserts)",
+                  "PASS  three good records end the step with 0  (5 asserts)",
+                  "PASS  two runs in one case: each one stops where it has to  (5 asserts)",
+                  "PASS  the last case stops in the abend paragraph  (1 asserts)",
+                  "Cases: 4  Asserts: 17  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def stop_perf(p):
+    p.write("src/RCBATCH.cbl", RCBATCH)
+    p.write("src/RCSUBP.cbl", RCSUBP)
+    p.write("tests/RCBATCH.cblt", SUITE_RCBATCH)
+    check_rc_run(p)
+    # the driver calls the suite until it has run its last case
+    with open(os.path.join(p.root, "build", "CBLTDRV.cbl")) as fh:
+        assert 'CALL "TSTRCBAT" USING CBLT-CTX WS-MORE' in fh.read()
+
+
+@scenario("STOP-NEST", "a RUN inside a statement of the test case, in a program that stops, is an error", rc=2,
+          expect=("CBLT-E200", "tests/RCBATCH.cblt:7", "RUN inside another statement of the test case"))
+def stop_nest(p):
+    p.write("src/RCBATCH.cbl", RCBATCH)
+    p.write("src/RCSUBP.cbl", RCSUBP)
+    p.write("tests/RCBATCH.cblt", """\
+       TESTSUITE TSTRCBAT 'A stop in a performed paragraph'
+       PROGRAM RCBATCH
+
+       TESTCASE 'RUN inside an IF'
+           MOVE "Y" TO WS-EOF
+           IF WS-COUNT = 0
+               RUN
+           END-IF
+           EXPECT WS-COUNT TO BE NUMERIC 0
+""")
+
+
+# A made-up program that stops from inside the input procedure and the
+# output procedure of a SORT, through its abend paragraph.
+SORTSTOP = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SORTSTOP.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT SORT-WORK ASSIGN TO "SORTWK".
+       DATA DIVISION.
+       FILE SECTION.
+       SD  SORT-WORK.
+       01  SORT-REC.
+           05  SORT-KEY              PIC 9(3).
+       WORKING-STORAGE SECTION.
+       01  WS-MODE                   PIC X VALUE "N".
+       01  WS-I                      PIC 9(3) VALUE 0.
+       01  WS-RELEASED               PIC 9(3) VALUE 0.
+       01  WS-RETURNED               PIC 9(3) VALUE 0.
+       01  WS-FIRST                  PIC 9(3) VALUE 0.
+       01  WS-AFTER                  PIC 9(3) VALUE 0.
+       01  WS-EOF                    PIC X VALUE "N".
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           SORT SORT-WORK ON ASCENDING KEY SORT-KEY
+               INPUT PROCEDURE 1000-FEED
+               OUTPUT PROCEDURE 2000-DRAIN
+           ADD 1 TO WS-AFTER
+           STOP RUN.
+       1000-FEED.
+           PERFORM VARYING WS-I FROM 5 BY -1 UNTIL WS-I < 1
+               IF WS-MODE = "I" AND WS-I = 3
+                   PERFORM 9999-ABEND
+               END-IF
+               MOVE WS-I TO SORT-KEY
+               RELEASE SORT-REC
+               ADD 1 TO WS-RELEASED
+           END-PERFORM.
+       2000-DRAIN.
+           PERFORM UNTIL WS-EOF = "Y"
+               RETURN SORT-WORK
+                   AT END MOVE "Y" TO WS-EOF
+                   NOT AT END
+                       ADD 1 TO WS-RETURNED
+                       IF WS-RETURNED = 1
+                           MOVE SORT-KEY TO WS-FIRST
+                       END-IF
+                       IF WS-MODE = "O" AND WS-RETURNED = 2
+                           PERFORM 9999-ABEND
+                       END-IF
+               END-RETURN
+           END-PERFORM.
+       9999-ABEND.
+           MOVE 16 TO RETURN-CODE
+           STOP RUN.
+"""
+SUITE_SORTSTOP = """\
+       TESTSUITE TSTSORT 'A stop inside a SORT procedure'
+       PROGRAM SORTSTOP
+
+       BEFORE-EACH
+           MOVE "N" TO WS-MODE WS-EOF
+           MOVE ZERO TO WS-RELEASED WS-RETURNED WS-FIRST WS-AFTER
+       END-BEFORE
+
+       TESTCASE 'no stop: five records sorted'
+           RUN
+           EXPECT WS-RELEASED TO BE NUMERIC 5
+           EXPECT WS-RETURNED TO BE NUMERIC 5
+           EXPECT WS-FIRST TO BE NUMERIC 1
+           EXPECT WS-AFTER TO BE NUMERIC 1
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+
+       TESTCASE 'stop in the input procedure'
+           MOVE "I" TO WS-MODE
+           RUN
+           EXPECT WS-RELEASED TO BE NUMERIC 2
+           EXPECT WS-RETURNED TO BE NUMERIC 0
+           EXPECT WS-AFTER TO BE NUMERIC 0
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'after it, a sort with no stop still works'
+           RUN
+           EXPECT WS-RELEASED TO BE NUMERIC 5
+           EXPECT WS-RETURNED TO BE NUMERIC 5
+           EXPECT WS-FIRST TO BE NUMERIC 1
+
+       TESTCASE 'stop in the output procedure'
+           MOVE "O" TO WS-MODE
+           RUN
+           EXPECT WS-RELEASED TO BE NUMERIC 5
+           EXPECT WS-RETURNED TO BE NUMERIC 2
+           EXPECT WS-AFTER TO BE NUMERIC 0
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'after it, a sort with no stop still works too'
+           RUN
+           EXPECT WS-RELEASED TO BE NUMERIC 5
+           EXPECT WS-RETURNED TO BE NUMERIC 5
+           EXPECT WS-FIRST TO BE NUMERIC 1
+           EXPECT WS-AFTER TO BE NUMERIC 1
+"""
+
+
+@scenario("STOP-SORT", "a stop inside the input or the output procedure of a SORT, reached from RUN, ends it "
+          "there, and the next SORT works",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  stop in the input procedure  (5 asserts)",
+                  "PASS  after it, a sort with no stop still works  (3 asserts)",
+                  "PASS  stop in the output procedure  (5 asserts)",
+                  "PASS  after it, a sort with no stop still works too  (4 asserts)",
+                  "Cases: 5  Asserts: 22  Failures: 0  Skipped: 0  Errors: 0  (binary exit: 0)"))
+def stop_sort(p):
+    p.write("src/SORTSTOP.cbl", SORTSTOP)
+    p.write("tests/SORTSTOP.cblt", SUITE_SORTSTOP)
+    check_rc_run(p)
+
+
 # --- E1xx: project and profiles -----------------------------------------
 @scenario("E100", "no suite matches --filter", args=("test", "--filter", "ZZZ"), rc=2,
           expect=("CBLT-E100",))

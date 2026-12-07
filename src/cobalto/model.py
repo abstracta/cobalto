@@ -22,6 +22,8 @@ class Generated:
     driver: str = ""                                    # path of the generated driver
     linemaps: dict = field(default_factory=dict)        # generated file -> origin of each line
     inprog: dict = field(default_factory=dict)          # suite id -> file name of the original program
+    # in-program suites the driver calls again after a stop inside a RUN
+    resumable: set = field(default_factory=set)
     case_kinds: dict = field(default_factory=dict)      # (suite id, case name) -> (kind, reasons)
     cov_map: dict = field(default_factory=dict)         # PROGRAM-ID -> coverage map (coverage.Plan.to_json)
     # external suites left out of the run because they call a program that
