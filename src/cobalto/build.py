@@ -36,7 +36,10 @@ def sources_use_return_code(files):
     its comments and literals, or it has a GOBACK or EXIT PROGRAM with
     RETURNING or GIVING, which may be split across lines. An external
     suite cannot tell which of the programs its CALLs reach, so if one
-    does, every external suite keeps RETURN-CODE (dsl.gen_suite)."""
+    does, every external suite keeps RETURN-CODE (dsl.gen_suite). files
+    are the sources in the build (built_sources): a program that the build
+    leaves out cannot be called, and RETURN-CODE would not compile in a
+    dialect that does not have it."""
     for f in files:
         with open_source(f) as fh:
             lines = fh.read().splitlines()
@@ -166,6 +169,17 @@ def without_exec_sql(sources):
     return out
 
 
+def built_sources(cfg, exec_sql):
+    """The sources of the project that the build compiles: all of them
+    with a precompiler, and without one ("exec_sql": "mock") those with no
+    EXEC SQL, which are the ones without_exec_sql keeps. It warns about
+    nothing: generate reports each source left out once, with CBLT-W309."""
+    sources = expand(cfg["sources"])
+    if exec_sql == "mock":
+        sources = [src for src in sources if not has_exec_sql(src)]
+    return sources
+
+
 def program_names(path):
     """The names a CALL can reach a source by, in uppercase: its PROGRAM-IDs
     and its file name without the extension."""
@@ -286,7 +300,7 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
                     programs.append(prog_path)
             else:
                 if sources_rc is None:
-                    sources_rc = sources_use_return_code(expand(cfg["sources"]))
+                    sources_rc = sources_use_return_code(built_sources(cfg, exec_sql))
                 w = gen_suite(s, keep_rc=sources_rc)
         except DslError as e:
             e.kw["file"] = f

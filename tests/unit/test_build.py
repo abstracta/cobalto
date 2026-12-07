@@ -1,6 +1,6 @@
 """Unit tests for cobalto.build: which programs under test turn on the
 keeping of RETURN-CODE in the external suites, what a build with no SQL
-precompiler compiles, which external suites it leaves out of the run, the
+precompiler compiles and that a program it leaves out does not turn it on, which external suites it leaves out of the run, the
 encoding of the files it generates, and what it does with a program that
 has a character in column 7 that is not an indicator.
 
@@ -336,6 +336,59 @@ class LiteralCallsTest(TempDirTestCase):
                            "       TESTCASE 'x'\n"
                            "           CALL 'ACCTUPD'\n")
         self.assertEqual(found, [])
+
+
+class ReturnCodeOfSourcesLeftOutTest(TempDirTestCase):
+    """A program left out of the build (CBLT-W309) cannot be called, so it
+    does not make the external suites keep RETURN-CODE, which a dialect
+    without it would not compile. With a precompiler it is in the build,
+    and it does."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("src/ADDONE.cbl", fixed(support.program_text("MAIN-PARA.\n    ADD 1 TO WS-A\n    GOBACK.",
+                                                                program_id="ADDONE")))
+        self.write("src/SQLRC.cbl", fixed(support.program_text(
+            "MAIN-PARA.\n    EXEC SQL COMMIT END-EXEC\n    MOVE 12 TO RETURN-CODE\n    GOBACK.",
+            program_id="SQLRC")))
+        self.write("tests/TSTADD.cblt", "       TESTSUITE TSTADD 'x'\n\n       TESTCASE 'runs'\n"
+                                        "           CALL 'ADDONE'\n           EXPECT 1 TO BE NUMERIC 1\n")
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+        self.cfg = load_config("cblt.json", required=False)
+
+    def generated(self, exec_sql):
+        """The warnings and the lines of the generated suite that name RETURN-CODE."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            gen = build.generate(self.cfg, dict(self.cfg["profiles"]["gnucobol"], exec_sql=exec_sql))
+        with open(gen.gen_files[0], encoding="utf-8") as fh:
+            return err.getvalue(), [ln for ln in fh if "RETURN-CODE" in ln]
+
+    def test_built_sources_are_those_the_build_compiles(self):
+        plain, sql = os.path.join("src", "ADDONE.cbl"), os.path.join("src", "SQLRC.cbl")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(build.built_sources(self.cfg, "mock"), [plain])
+            self.assertEqual(build.built_sources(self.cfg, "precompiler"), [plain, sql])
+        self.assertEqual(err.getvalue(), "")
+
+    def test_without_a_precompiler_the_suite_names_no_return_code(self):
+        err, lines = self.generated("mock")
+        self.assertEqual(lines, [])
+        self.assertEqual(err.count("CBLT-W309:"), 1)
+
+    def test_with_a_precompiler_the_suite_keeps_return_code(self):
+        err, lines = self.generated("precompiler")
+        self.assertIn("MOVE ZERO TO RETURN-CODE", "".join(lines))
+        self.assertNotIn("CBLT-W309:", err)
+
+    def test_a_program_in_the_build_still_turns_it_on_without_a_precompiler(self):
+        self.write("src/PLAINRC.cbl", fixed(support.program_text("MAIN-PARA.\n    MOVE 4 TO RETURN-CODE\n    GOBACK.",
+                                                                 program_id="PLAINRC")))
+        _, lines = self.generated("mock")
+        self.assertIn("MOVE ZERO TO RETURN-CODE", "".join(lines))
 
 
 class LeaveOutCallersTest(TempDirTestCase):
