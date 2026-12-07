@@ -21,7 +21,7 @@ What we recommend:
 2. **Compare in generated COBOL** inside the in-program copy, with one assert per comparison, through the existing results protocol. The CLI checks fixtures and golden files before the run. When the captured output is on this machine, it also adds a diff by record and field after the run (section 4). Nothing in `src/cobalto/lib/` changes, and the results file gets no new record type.
 3. **Bind every generated data file through a logical name** of at most eight characters (`CBLT0001`), and let the profile decide what that name points to: an environment variable `DD_CBLT0001` with GnuCOBOL, a `DEFINE` in the DCL run script on OpenVMS, a DD statement in JCL on z/OS (section 5).
 4. **Start with sequential files and fixed-length records.** Variable-length records, indexed and relative files, files updated in place, and remote hosts come in later phases. Each phase has its open points listed here (sections 6 and 9).
-5. **Check the return code with `EXPECT RETURN-CODE` after `RUN`.** Pull request #36 keeps it across Cobalto's own calls and gives back the value of the first stop of the case, including the value of `RETURNING`, `GIVING` and `WITH ERROR STATUS`. Captures stop recording at the first stop, because after a stop inside a performed paragraph the copy keeps running (section 2.3).
+5. **Check the return code with `EXPECT RETURN-CODE` after `RUN`.** Pull request #36 keeps it across Cobalto's own calls and gives back the value of the first stop of the case, including the value of `RETURNING`, `GIVING` and `WITH ERROR STATUS`. Since [abstracta/cobalto#53](https://github.com/abstracta/cobalto/issues/53), nothing of the program runs after a stop reached from `RUN`, so the output is the one production would leave. Captures still stop recording at the first stop, for a stop that a test case reaches with a `PERFORM` of its own (section 2.3).
 6. **Defer a step mode** that runs the unmodified program as a process of its own. It is the only way to see the return code as the operating system reports it, and to exercise the job's own file bindings. It pays off most on z/OS, which has no profile yet (section 3.3).
 
 ### What a test looks like
@@ -108,15 +108,17 @@ No new item is needed: the suite checks `RETURN-CODE` after `RUN`. Pull request 
 - since commit `72f2a21`, it saves `RETURN-CODE` at the first `STOP RUN`, `GOBACK` or `EXIT PROGRAM` of the case into an internal item, and gives it back after `RUN` when the case stopped;
 - since commit `cb7786e`, at that first stop it first moves to `RETURN-CODE` the value the stop gives back: the operand of `RETURNING` or `GIVING` on `STOP RUN`, `GOBACK` and `EXIT PROGRAM`, and the value of `STOP RUN WITH ERROR STATUS` or `WITH NORMAL STATUS`, which give 1 and 0 when they have none, as GnuCOBOL 3.2 does.
 
-So `EXPECT RETURN-CODE TO BE NUMERIC 8`, or `TO BE LESS THAN 5` for a step that a `COND=(4,LT)` lets through, reads the value the job step would end with. That holds even when the program stops inside a paragraph it reached with `PERFORM` and the copy keeps running afterwards (appendix A.8).
+So `EXPECT RETURN-CODE TO BE NUMERIC 8`, or `TO BE LESS THAN 5` for a step that a `COND=(4,LT)` lets through, reads the value the job step would end with. That holds wherever the program stops, a paragraph it reached with `PERFORM` included (appendix A.8).
 
 **The value of `RETURNING`, `GIVING` and `WITH STATUS`.** `STOP RUN RETURNING 12` sets the step's return code without naming `RETURN-CODE`, and the unmodified program exits with that value. Up to `72f2a21` the copy lost it: the statement was rewritten to end the case, and `EXPECT RETURN-CODE` read 0, a silent pass for `TO BE NUMERIC 0` (appendix A.9). Since `cb7786e` the copy moves that value to `RETURN-CODE` first. With #36 at `2e3ec51`, `STOP RUN RETURNING 4`, `STOP RUN RETURNING 12` and `GOBACK RETURNING 8` in a performed paragraph, and `STOP RUN WITH ERROR STATUS` with no value, read 4, 12, 8 and 1 after `RUN`. Those are the exit statuses of the same programs compiled on their own (appendix A.9).
 
 In in-program mode the move is generated only when the suite or the program names `RETURN-CODE`, like the rest of #36. A step test that checks the return code names it in `EXPECT RETURN-CODE`, so it always gets the move. A suite that never names it reads nothing, so nothing can pass silently. A stop with `RETURNING` does not count as naming it, on purpose: `STOP RUN WITH ERROR STATUS` compiles under `-std=cobol85`, which has no `RETURN-CODE` (appendix A.9). For external suites, commit `2e3ec51` counts `GOBACK` or `EXIT PROGRAM` with `RETURNING` or `GIVING` in the sources as use of `RETURN-CODE`. This keeps the value the last case leaves from becoming the exit status of the test binary.
 
-**A stop inside a performed paragraph has other effects that #36 does not change.** In the in-program copy, a `STOP RUN` ends the case, not the process. It sets `CBLT-STOPPED` (design.md, 6.4), and the statements that follow it in the same paragraph are skipped. The paragraph that performed it still runs what comes after its `PERFORM`, so the read loop goes on, and records are written that production would never write. In appendix A.8, after the second record performs the abend paragraph, the copy still processes the third record, and `VERIFY STOP HAPPENED ONCE` counts 2 stops.
+**A stop inside a performed paragraph had other effects that #36 did not change, and #53 does.** In the in-program copy, a `STOP RUN` ends the case, not the process. It sets `CBLT-STOPPED` (design.md, 6.4). Until #53, only the statements that followed it in the same paragraph were skipped: the paragraph that performed it still ran what came after its `PERFORM`, so the read loop went on, and records were written that production would never write. In appendix A.8, after the second record performed the abend paragraph, the copy still processed the third record, and `VERIFY STOP HAPPENED ONCE` counted 2 stops. With #53, a stop reached from `RUN` leaves the copy with a real `EXIT PROGRAM` and the driver calls the copy again to go on with the test case: nothing of the program runs after the stop, and the same case reads 2 records and 1 stop.
 
-For a step test, that means **a capture stops recording at the first stop** (rule 11 of section 4.4), so the output compared with the golden file is the one production would leave. Making a stop end `RUN` outright would fix the counters and `VERIFY STOP` as well, for every suite. design.md (6.4) explains why the copy does not jump out of an active `PERFORM`, and changing that is outside this proposal (section 10).
+A step test enters the program with `RUN`, so its captures hold what production would leave. **A capture still stops recording at the first stop** (rule 11 of section 4.4), for the one path #53 leaves as it was: a stop that a test case reaches with a `PERFORM` of its own protects only its paragraph.
+
+**After a stop, the files are as the program left them.** `STOP RUN` closes the files of a real run, and leaving the copy does not. A program that stops in its abend paragraph leaves its input and its output open. For the files of a step test that is covered here: the copy tracks the open state of every generated file (section 4.1), closes a capture before comparing it (rule 4 of section 4.4), and has to close a fixture the same way before the next case opens it. A file that is neither a fixture nor a capture, and is not mocked, stays open, which the reference documents as a limit of in-program mode.
 
 `RETURN-CODE` is not COBOL 85: under `-std=cobol85` GnuCOBOL rejects it with `'RETURN-CODE' is not defined` (appendix A.3). #36 generates its statements only when the suite or the program uses `RETURN-CODE`, so `tests/dialects/` is unaffected. A suite that checks `RETURN-CODE` with a strict COBOL 85 profile fails to compile, just as a program that used it would. A COBOL 85 program can still end with a return code: under `-std=cobol85` GnuCOBOL 3.2 accepts `STOP RUN WITH ERROR STATUS 3`, and the program exits with 3, while `GOBACK RETURNING 3` is a syntax error (appendix A.9). No suite in that dialect can read that code through `RETURN-CODE`. The suite fails to compile if it tries, so nothing passes silently. Only the step mode (section 3.3) would observe it.
 
@@ -255,7 +257,7 @@ It is worth reconsidering if the size of the generated code becomes a problem.
 8. **The program's declaratives also see the generated files.** A `USE AFTER STANDARD ERROR PROCEDURE ON INPUT` (or `OUTPUT`) applies to them, since it names an open mode and not a file. The error still reaches the assert through the generated file's own `FILE STATUS`, but the program's procedure runs first. The reference has to say so.
 9. **Counters.** The comparison counts records in `PIC 9(9)`, the width of the `VERIFY` counters since #42 (`dsl.COUNTER_DIGITS`). Each count uses the same `ON SIZE ERROR CONTINUE` as those counters, so a full count stays at 999,999,999 instead of wrapping to zero, as a counter without that clause does with GnuCOBOL 3.2 (appendix A.6). The count only places a difference in the file. The verdict compares record by record, and a file that ends before the other is a difference whatever the count says.
 10. **`--update-golden`** never changes the outcome of the run that wrote the files.
-11. **A capture stops at the program's first stop.** A record written after the first `STOP RUN`, `GOBACK` or `EXIT PROGRAM` of the case is not captured, since production would never write it (section 2.3). `VERIFY WRITE` still counts every `WRITE` the copy executed.
+11. **A capture stops at the program's first stop.** A record written after the first `STOP RUN`, `GOBACK` or `EXIT PROGRAM` of the case is not captured, since production would never write it (section 2.3). After a stop reached from `RUN` there is no such record. After one reached with a `PERFORM` of the test case there can be, and `VERIFY WRITE` still counts every `WRITE` the copy executed.
 
 ### 4.5 What the CLI adds
 
@@ -416,7 +418,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 
 1. **Phase 1, local GnuCOBOL and `remote-sim`.**
    - In the DSL: `MOCK FILE ... FROM` and `EXPECT FILE ... TO MATCH`.
-   - In the generated copy: the `SELECT`s, `FD`s, captures and comparison, the open-state tracking, and captures that stop at the first stop.
+   - In the generated copy: the `SELECT`s, `FD`s, captures and comparison, the open-state tracking, which closes the fixtures and captures a stop left open, and captures that stop at the first stop.
    - In the CLI: the layout calculator, the check and conversion of data files, the bindings through `DD_`, the field diff, `--update-golden`, and the messages of section 7.
    - Tests: unit tests per module, scenarios per code, the dialect check on a copy with generated files, and an interface case of `LOANBTCH.cblt` rewritten with a fixture and golden files. A `CHANGELOG.md` entry.
 2. **Phase 2.** Variable-length records. Staging and binding of data files on OpenVMS, verified on a real host. Bringing captures back from remote hosts for the diff.
@@ -433,7 +435,7 @@ What says "verified" was run with GnuCOBOL 3.2.0 (Homebrew build `3.2_1`) on mac
 6. **Which `WRITE` wrote a record.** Should each captured record keep the `WRITE` that wrote it, so the diff names one layout instead of every candidate?
 7. **Limits.** Is 9,999 data files per run enough, or should the names use letters too?
 8. **Naming a file by its DD or `ASSIGN` name.** Should `MOCK FILE` and `EXPECT FILE` also accept the `ASSIGN` target (`'LOANIN'`) next to the `SELECT` name, for people who know the job better than the program?
-9. **A stop that ends `RUN`.** After a `STOP RUN` in a performed paragraph, the copy keeps running the caller (appendix A.8). #36 gives back the return code of the first stop, and this proposal makes captures stop there, but the counters and `VERIFY STOP` still see what ran after it. Is it worth an issue of its own to make a stop end `RUN` for every suite, given the reasons design.md (6.4) gives for the guard per paragraph?
+9. **A stop that ends `RUN`.** Answered by [abstracta/cobalto#53](https://github.com/abstracta/cobalto/issues/53): a stop reached from `RUN` now ends it for every suite (section 2.3 and appendix A.8). The copy does not jump out of the active `PERFORM`, which design.md (6.4) still discards; it leaves with `EXIT PROGRAM` and is called again.
 
 ## Appendix A. Experiments
 
@@ -544,6 +546,12 @@ At commit `72f2a21`, which gives back the return code of the first stop after `R
 ```
 
 At commit `2e3ec51`, the output is the same.
+
+At commit `d26b2f8`, of pull request [abstracta/cobalto#77](https://github.com/abstracta/cobalto/pull/77) for #53, a stop reached from `RUN` leaves the copy, and the case passes with GnuCOBOL 3.2.0 on macOS:
+
+```
+    PASS  a bad second record ends the step with 16  (3 asserts)  · internal
+```
 
 ### A.9 `RETURNING` and `WITH ERROR STATUS`, with #36
 
