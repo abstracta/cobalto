@@ -26,6 +26,7 @@ on:
       - CHANGELOG.md
       - .github/workflows/release.yml
       - .github/scripts/release.py
+      - .github/actions/install-gnucobol/action.yml
 
 permissions:
   contents: read
@@ -96,9 +97,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      # gnucobol3 is GnuCOBOL 3.1.2, the stable branch in Ubuntu 24.04
+      # gnucobol3 is GnuCOBOL 3.1.2, the stable branch in Ubuntu 24.04; the
+      # action keeps its .deb files in the Actions cache
       - name: Install GnuCOBOL
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gnucobol3
+        uses: ./.github/actions/install-gnucobol
       - uses: actions/download-artifact@v8
         with:
           name: dist
