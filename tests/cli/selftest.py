@@ -653,6 +653,70 @@ def until_exit(p):
     p.write("tests/UNTILEX.cblt", SUITE_UNTIL_EXIT)
 
 
+# CALL STATIC "NAME" (GnuCOBOL): the name comes after STATIC. The routine is
+# linked into the executable, so the project has a program with that name.
+STATIC_CALLER = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. STATCALL.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-AMOUNT                 PIC 9(5).
+       LINKAGE SECTION.
+       01  LK-AMOUNT                 PIC 9(5).
+       PROCEDURE DIVISION USING LK-AMOUNT.
+       MAIN-PARA.
+           MOVE LK-AMOUNT TO WS-AMOUNT
+           CALL STATIC "EXTROUND" USING BY REFERENCE WS-AMOUNT
+           MOVE WS-AMOUNT TO LK-AMOUNT
+           GOBACK.
+"""
+
+STATIC_CALLED = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. EXTROUND.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-AMOUNT                 PIC 9(5).
+       PROCEDURE DIVISION USING LK-AMOUNT.
+       MAIN-PARA.
+           MOVE 77777 TO LK-AMOUNT
+           GOBACK.
+"""
+
+SUITE_STATIC = """\
+       TESTSUITE TSTSTATCALL 'CALL STATIC'
+       PROGRAM STATCALL
+
+       WORKING-STORAGE SECTION.
+       01  T-AMOUNT                  PIC 9(5).
+
+       TESTCASE 'the routine is mocked'
+           MOCK CALL 'EXTROUND'
+               MOVE 100 TO WS-AMOUNT
+           END-MOCK
+           MOVE 123 TO T-AMOUNT
+           RUN USING T-AMOUNT
+           EXPECT T-AMOUNT TO BE NUMERIC 100
+           VERIFY CALL 'EXTROUND' HAPPENED ONCE
+
+       TESTCASE 'the routine runs'
+           MOVE 123 TO T-AMOUNT
+           RUN USING T-AMOUNT
+           EXPECT T-AMOUNT TO BE NUMERIC 77777
+"""
+
+
+@scenario("CALL-STATIC", "MOCK CALL and VERIFY CALL match a CALL STATIC by the name after STATIC; "
+          "with no mock the routine of the project runs",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 2  Asserts: 3  Failures: 0  Skipped: 0  Errors: 0", "src/STATCALL.cbl  (STATCALL)"),
+          absent=("CBLT-E",))
+def call_static(p):
+    p.write("src/STATCALL.cbl", STATIC_CALLER)
+    p.write("src/EXTROUND.cbl", STATIC_CALLED)
+    p.write("tests/STATCALL.cblt", SUITE_STATIC)
+
+
 # Literals joined with & (COBOL 2002) in every statement the in-program copy
 # rebuilds instead of copying it line by line: a mocked CALL (its arguments
 # and both phrases), the file statements under MOCK FILE (the AT END phrases
