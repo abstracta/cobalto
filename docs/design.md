@@ -209,7 +209,24 @@ A reset paragraph clears every mode and counter before each test case, and the c
 By kind of target:
 
 - **Paragraph.** The header stays, and the original body goes into the `WHEN OTHER` without its periods. Every statement that relied on a period to end (an `IF` without `END-IF`, a `READ ... AT END` without `END-READ`) gets its terminator inserted, innermost first. This is the most delicate rewrite in the tool, because it depends on the parser nesting statements exactly as the compiler does. `NEXT SENTENCE` changes meaning once the periods are gone, so a paragraph that uses it cannot be mocked (`CBLT-E405`).
-- **`CALL`.** The variant is the mock's code followed by the body of the original `NOT ON EXCEPTION`. Static and dynamic calls are both matched.
+- **`CALL`.** The variant is the mock's code followed by the body of the original `NOT ON EXCEPTION`. Static and dynamic calls are both matched. A dispatcher is one program called for every activity, so `MOCK CALL ... WHEN` makes a variant that answers only the calls in which a condition holds. A mode holds one value, and several `WHEN` variants of one case are on at once, so each one gets a mode of its own, a slot set to 1, and a target that has one is rewritten as an `EVALUATE TRUE`:
+
+  ```cobol
+             EVALUATE TRUE
+             WHEN CBLT-MODE(s1) = 1 AND (<condition of WHEN variant 1>)
+                 <the code of WHEN variant 1>
+             WHEN CBLT-MODE(s2) = 1 AND (<condition of WHEN variant 2>)
+                 <the code of WHEN variant 2>
+             WHEN CBLT-MODE(m) = 1
+                 <the code of mock variant 1, which has no WHEN>
+             WHEN CBLT-MODE(f) = 1
+                 <a failed assert, and the case ends>
+             WHEN OTHER
+                 <the original statement>
+             END-EVALUATE
+  ```
+
+  `EVALUATE TRUE` takes the first branch that holds, so the `WHEN` variants go first, in the order of the suite, then the variants without `WHEN`, and then a branch that every `WHEN` variant turns on: a call that none of them answers is a failed assert that ends the case, as an SQL statement with no mock does (`CBLT-W314`). Going on to the real `CALL` there would call the program the case meant to replace, and an empty answer would let the case pass on an activity it never planned for. The condition is the COBOL of the suite, copied between parentheses and split by token within the columns of the copy, with the line of the suite as its origin, so a compile error in it points at the `.cblt`. `VERIFY CALL ... WHEN` gets a counter per condition, added to in an `IF` before the `EVALUATE`: it counts what the program asked for, whatever answered it.
 - **File.** A mocked `READ` runs the mock's `ON READ` block, which fills the record, and then sets the `FILE STATUS` and takes the original `AT END` or `NOT AT END` branch. `WRITE`, `REWRITE`, `DELETE` and `START` work the same way. `OPEN` and `CLOSE` are split into one statement per file, so that one file of a multi-file `OPEN` can be mocked and another left real.
 - **SQL.** The variant replaces an `EXEC SQL` statement. With a precompiler, the original is kept verbatim in the `WHEN OTHER`. Without one (profile field `"exec_sql": "mock"`), the copy carries no `EXEC SQL` at all: `INCLUDE SQLCA` becomes an `SQLCA` written by Cobalto, `INCLUDE member` is read as a `COPY`, declarations become `CONTINUE` or disappear, each variant starts from the `SQLCA` of a successful statement, `WHENEVER` is checked after each mocked statement, and the `WHEN OTHER` is a failed assert that ends the case, the same way falling off the end does (6.4). A case that reaches a statement nobody mocked fails; it never passes because the statement did nothing. When several targets cover one statement (a catch-all `MOCK SQL` and a `VERIFY SQL 'COMMIT'`), every one of them counts it, and the most specific mock applies.
 - **Clock.** `ACCEPT ... FROM DATE`, `DAY`, `DAY-OF-WEEK` and `TIME` become a `MOVE` of the literal the mock declares.
@@ -240,7 +257,7 @@ A stop that a test case reaches with a `PERFORM` of its own cannot leave the cop
 
 A test case either looks at the **interface** of the program (its parameters, the records of its files, the programs it calls, the clock) or at its **interior** (a paragraph executed directly, a `WORKING-STORAGE` field that is not a parameter). The difference matters whenever the program is about to change deeply: interface cases stay valid when the program is rewritten inside or translated to another language, while internal cases pinpoint a defect and support a refactoring for as long as the COBOL lives.
 
-Cobalto classifies each test case and reports the kind in the console, in JUnit and in `results.json`. There is deliberately no third mode and no mandatory tag: the classification is computed from what the case touches. It is syntactic, so a `WORKING-STORAGE` field that a program uses as an output by convention counts as internal.
+Cobalto classifies each test case and reports the kind in the console, in JUnit and in `results.json`. There is deliberately no third mode and no mandatory tag: the classification is computed from what the case touches. It is syntactic, so a `WORKING-STORAGE` field that a program uses as an output by convention counts as internal. The condition of a `MOCK CALL ... WHEN` or a `VERIFY CALL ... WHEN` does not count: it is there to read what the program passes to the `CALL`, which is part of the interface.
 
 ### 6.6 What in-program mode does not do
 

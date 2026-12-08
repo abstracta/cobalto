@@ -52,6 +52,7 @@ External mode suits a subprogram whose whole logic runs in one `CALL` and that t
 |---|---|
 | `MOCK PARAGRAPH name` … `END-MOCK` | The body of the paragraph (empty is the same as `CONTINUE`) |
 | `MOCK CALL 'PROG'` / `MOCK CALL identifier` … `END-MOCK` | The `CALL`s to that program; the block can set the parameters, which are fields of the program |
+| `MOCK CALL 'PROG' WHEN condition` … `END-MOCK` | Only the `CALL`s to that program in which the condition holds, such as one activity of a dispatcher |
 | `MOCK FILE file` … `END-MOCK` | `OPEN`, `CLOSE`, `READ`, `WRITE`, `REWRITE`, `DELETE` and `START` on that file |
 | `MOCK SQL ['text']` … `END-MOCK` | The `EXEC SQL` statements (all of them, or those that contain the text); the block sets the host variables and `SQLCODE`. When several cover a statement, the one with the longest text applies. Declarations (`INCLUDE`, `DECLARE`, `WHENEVER`) are neither mocked nor counted |
 | `MOCK CLOCK` … `END-MOCK` | The `ACCEPT ... FROM DATE/DAY/TIME` statements, with lines `DATE 'yymmdd'`, `DATE YYYYMMDD '...'`, `DAY 'yyddd'`, `DAY YYYYDDD '...'`, `DAY-OF-WEEK 'd'`, `TIME 'hhmmsscc'` |
@@ -61,9 +62,10 @@ Inside `MOCK FILE` go the blocks `ON READ`, `ON READ AT END`, `ON WRITE`, `ON RE
 - In `ON READ` the block sets the record of the `FD` (for example `MOVE ... TO CUST-REC`). Cobalto takes care of the `INTO`, of the `FILE STATUS` and of executing the original `AT END` or `NOT AT END`.
 - `CBLT-READ-COUNT` is 1 on the first read of the case, 2 on the second, and so on. `SET CBLT-AT-END TO TRUE` returns end of file.
 - In `ON WRITE` the record already has the `FROM` applied; copy it to a `T-*` field to check it afterwards. `CBLT-WRITE-COUNT` counts the writes.
-- Inside a `MOCK CALL`, `CBLT-CALL-COUNT` is 1 on the first call of the case to that program, 2 on the second, and so on.
+- Inside a `MOCK CALL`, `CBLT-CALL-COUNT` is 1 on the first call of the case to that program, 2 on the second, and so on. Inside a `MOCK CALL ... WHEN` it counts only the calls that variant answered.
 - `EXPECT` is allowed inside a `MOCK`, for example to check the parameters a `CALL` receives.
 - A routine that does not return (an abend routine, the abend or end activity of a dispatcher) gets a `STOP RUN` on a line of its own in its `MOCK CALL` block, usually inside an `IF` on the activity; an abend paragraph can get one in its `MOCK PARAGRAPH`. It is a stop of the program: `VERIFY STOP` counts it, `CBLT-STOPPED` is true, and a `MOVE 16 TO RETURN-CODE` before it is what `EXPECT RETURN-CODE` reads after `RUN`. After it, nothing else of the program runs when the case entered with `RUN`. No `RETURNING` or `STATUS` phrase on that line, and no `GOBACK` or `EXIT PROGRAM` in a mock (`CBLT-E200`).
+- A dispatcher, one program called for every activity with a control block, gets one `MOCK CALL 'PROG' WHEN condition` per activity the case goes through, such as `MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0101`. The condition is COBOL, as in an `IF`, on the fields of the program, and goes on the line of the `MOCK`, up to column 72. At each `CALL`, the first `WHEN` that is on, those of `BEFORE-EACH` included, in the order of the suite file, whose condition holds answers: a `WHEN` of `BEFORE-EACH`, such as the end activity, comes before those of the case. A `MOCK CALL` of the same program without `WHEN` answers the calls no `WHEN` matches; without one, such a call fails the case and ends it (`CBLT-W314`, with the start of the first argument of the `CALL`), so a case that mocks by activity mocks every activity it reaches, the end activity included. Only `MOCK CALL` and `VERIFY CALL` take `WHEN` (`CBLT-E200`).
 
 A `MOCK` applies only to the `TESTCASE` that declares it, or to all of them if it is in `BEFORE-EACH`. A `MOCK` in `BEFORE-EACH` that takes its data from a `T-*` table (with `OCCURS`) that each case fills avoids repeating the block in every case. When each case starts, every mock is turned off and the counters go back to zero.
 
@@ -72,6 +74,8 @@ A `MOCK` applies only to the `TESTCASE` that declares it, or to all of them if i
 `VERIFY PARAGRAPH name`, `VERIFY CALL 'PROG'`, `VERIFY READ|WRITE|REWRITE|DELETE|START|OPEN|CLOSE file`, `VERIFY SQL`, `VERIFY CLOCK` and `VERIFY STOP`, followed by a count form:
 
 `HAPPENED ONCE` · `HAPPENED n TIMES` · `NEVER HAPPENED` · `HAPPENED AT LEAST n TIMES` · `HAPPENED NO MORE THAN n TIMES`
+
+`VERIFY CALL 'PROG' WHEN condition` followed by a count form counts the calls in which the condition holds when the `CALL` is reached, whether a mock answers them or not: `VERIFY CALL 'DSPTCH' WHEN CTL-ACTIVITY = 9998 NEVER HAPPENED` checks that the case did not reach the abend activity.
 
 `VERIFY STOP` counts the `STOP RUN`, `GOBACK` and `EXIT PROGRAM` statements reached in the case, those of the program and the `STOP RUN` of a `MOCK CALL` or `MOCK PARAGRAPH` block. `EXPECT CBLT-STOPPED TO BE TRUE` checks the same thing.
 

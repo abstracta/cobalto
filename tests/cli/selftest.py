@@ -2727,6 +2727,94 @@ def e200_mock_stop(p):
 """)
 
 
+
+@scenario("W314", "MOCK CALL ... WHEN answers each activity of a dispatcher, from BEFORE-EACH or the test case; an "
+          "activity that no WHEN matches fails its case with W314", rc=1,
+          expect=("PASS  each activity has its own mock",
+                  "FAIL  an activity with no mock fails the case",
+                  "expected [a MOCK CALL WHEN for this call]",
+                  "CBLT-W314", "TSTWHEN, test case 'an activity with no mock fails the case'", "FEESTEP.cbl:16",
+                  "[0202AB12]",
+                  "PASS  the next case starts clean",
+                  "PASS  a mock with no WHEN answers the other activities",
+                  "Cases: 4  Asserts: 14  Failures: 1  Skipped: 0  Errors: 0"),
+          absent=("CBLT-W304", "CBLT-W313"))
+def w314(p):
+    p.write("src/FEESTEP.cbl", FEESTEP)
+    p.write("tests/FEESTEP.cblt", """\
+       TESTSUITE TSTWHEN 'A dispatcher mocked by activity'
+       PROGRAM FEESTEP
+
+      *> the end activity does not return, in every test case
+       BEFORE-EACH
+           MOVE 0 TO ACC-FEE
+           MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 9999
+               STOP RUN
+           END-MOCK
+       END-BEFORE
+
+       TESTCASE 'each activity has its own mock'
+           MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0202
+               MOVE 'OK' TO CTL-USER-CC
+           END-MOCK
+      *> 0202 and 9999 match this one too: the first one declared answers
+           MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY > 0100
+               MOVE 'LATE' TO CTL-USER-CC
+           END-MOCK
+           MOVE 'SV' TO ACC-TYPE
+           RUN
+           EXPECT ACC-FEE TO BE NUMERIC 12
+           EXPECT CTL-USER-CC TO BE 'OK'
+           VERIFY CALL 'DSPTCH' HAPPENED 2 TIMES
+           VERIFY CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0202 HAPPENED ONCE
+           VERIFY CALL 'DSPTCH' WHEN CTL-ACTIVITY = 9998 NEVER HAPPENED
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'an activity with no mock fails the case'
+           MOVE 'SV' TO ACC-TYPE
+           MOVE 'AB12' TO CTL-USER-CC
+           RUN
+           EXPECT ACC-FEE TO BE NUMERIC 99
+
+       TESTCASE 'the next case starts clean'
+           MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 9998
+               MOVE 16 TO RETURN-CODE
+               STOP RUN
+           END-MOCK
+           MOVE 'XX' TO ACC-TYPE
+           RUN
+           EXPECT ACC-FEE TO BE NUMERIC 0
+           EXPECT CTL-USER-CC TO BE 'BT01'
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'a mock with no WHEN answers the other activities'
+           MOCK CALL 'DSPTCH'
+               MOVE 'ANY' TO CTL-USER-CC
+           END-MOCK
+           MOVE 'SV' TO ACC-TYPE
+           RUN
+           EXPECT CTL-USER-CC TO BE 'ANY'
+           VERIFY CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0202 HAPPENED ONCE
+           VERIFY STOP HAPPENED ONCE
+""")
+
+
+@scenario("E200-MOCK-WHEN", "a WHEN on a MOCK other than MOCK CALL is an error: only a CALL is told apart by its "
+          "arguments", rc=2,
+          expect=("CBLT-E200", "tests/FEESTEP.cblt:5:", "MOCK PARAGRAPH takes no WHEN"))
+def e200_mock_when(p):
+    p.write("src/FEESTEP.cbl", FEESTEP)
+    p.write("tests/FEESTEP.cblt", """\
+       TESTSUITE TSTWHEN 'A dispatcher mocked by activity'
+       PROGRAM FEESTEP
+
+       TESTCASE 'the abend paragraph'
+           MOCK PARAGRAPH 9100-ABEND WHEN CTL-ACTIVITY = 9998
+           END-MOCK
+           RUN
+""")
+
 @scenario("W304-FILE", "MOCK FILE on a file with no statement to replace: warns that the MOCK has no effect", rc=0,
           expect=("CBLT-W304: there are no input-output (SORT-WORK) statements in SORTUSE; the MOCK has no effect",
                   "Cases: 1  Asserts: 1  Failures: 0"))

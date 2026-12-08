@@ -665,6 +665,97 @@ class MockStopTest(DslTestCase):
                                      "PARAGRAPH block")
 
 
+class MockWhenTest(DslTestCase):
+    """MOCK CALL 'PROG' WHEN condition and VERIFY CALL 'PROG' WHEN condition:
+    a dispatcher is called with one program name, and its argument says what
+    to do (#79)."""
+
+    def case(self, *lines):
+        """A suite with one test case, every line from column 8."""
+        return "\n".join(("TESTSUITE TSTDISP 'dispatcher'", "PROGRAM DISPPROG", "TESTCASE 'one activity'")
+                         + lines + ("RUN",))
+
+    def test_a_mock_call_takes_a_condition_after_when(self):
+        parsed = self.suite(self.case("MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0101", "END-MOCK"))
+        self.assertEqual([(m.kind, m.name, m.cond) for m in parsed.mocks],
+                         [("CALL", "'DSPTCH'", "CTL-ACTIVITY = 0101")])
+
+    def test_the_condition_keeps_its_literals_as_written(self):
+        for name, line, mock, cond in (
+                ("spaces in a literal", "MOCK CALL 'DSPTCH' WHEN CTL-FUNC = 'GU  '", "'DSPTCH'", "CTL-FUNC = 'GU  '"),
+                ("WHEN in the program name", "MOCK CALL 'WHEN' WHEN WS-A = 1", "'WHEN'", "WS-A = 1"),
+                ("WHEN in a literal", 'MOCK CALL "DSPTCH" WHEN CTL-FUNC = "WHEN"', '"DSPTCH"', 'CTL-FUNC = "WHEN"'),
+                ("lowercase", "mock call 'DSPTCH' when ctl-func = 'gu'", "'DSPTCH'", "ctl-func = 'gu'"),
+                ("the other quote in a literal", 'MOCK CALL \'DSPTCH\' WHEN WS-NAME = "O\'NEIL"', "'DSPTCH'",
+                 'WS-NAME = "O\'NEIL"'),
+                ("a doubled quote in a literal", "MOCK CALL 'DSPTCH' WHEN WS-NAME = 'O''NEIL'", "'DSPTCH'",
+                 "WS-NAME = 'O''NEIL'")):
+            with self.subTest(name):
+                parsed = self.suite(self.case(line, "END-MOCK"))
+                self.assertEqual((parsed.mocks[0].name, parsed.mocks[0].cond), (mock, cond))
+
+    def test_a_mock_with_no_when_has_no_condition(self):
+        parsed = self.suite(self.case("MOCK CALL 'DSPTCH'", "END-MOCK"))
+        self.assertIsNone(parsed.mocks[0].cond)
+
+    def test_an_sql_text_with_no_quotes_keeps_its_own_when(self):
+        parsed = self.suite(self.case("MOCK SQL SELECT CASE WHEN ACC_BAL", "END-MOCK"))
+        self.assertEqual((parsed.mocks[0].name, parsed.mocks[0].cond), ("SELECT CASE WHEN ACC_BAL", None))
+
+    def test_a_verify_call_counts_the_calls_where_the_condition_holds(self):
+        parsed = self.suite(self.case("VERIFY CALL 'DSP' WHEN WS-F = 'GU  ' HAPPENED AT LEAST 2 TIMES",
+                                      "VERIFY CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0101 NEVER HAPPENED"))
+        self.assertEqual([(v.name, v.cond, v.mode, v.count) for v in parsed.verifies],
+                         [("'DSP'", "WS-F = 'GU  '", "atleast", 2),
+                          ("'DSPTCH'", "CTL-ACTIVITY = 0101", "exact", 0)])
+
+    def assert_rejected(self, text, fragment, *parts):
+        err = self.error(text)
+        self.assertEqual(err.code, "E200")
+        self.assertEqual(err.kw["line"], self.line(fragment))
+        for part in parts:
+            self.assertIn(part, err.kw["detail"])
+
+    def test_when_is_rejected_where_there_is_no_call(self):
+        for what, line in (("MOCK FILE", "MOCK FILE IN-FILE WHEN WS-A = 1"),
+                           ("MOCK PARAGRAPH", "MOCK PARAGRAPH 2000-CALC WHEN WS-A = 1"),
+                           ("MOCK SQL", "MOCK SQL 'SELECT' WHEN WS-A = 1"),
+                           ("VERIFY READ", "VERIFY READ IN-FILE WHEN WS-A = 1 HAPPENED ONCE"),
+                           ("VERIFY SQL", "VERIFY SQL 'COMMIT' WHEN WS-A = 1 HAPPENED ONCE")):
+            with self.subTest(what):
+                block = (line,) if what.startswith("VERIFY") else (line, "END-MOCK")
+                self.assert_rejected(self.case(*block), line, f"{what} takes no WHEN",
+                                     "only MOCK CALL and VERIFY CALL do")
+
+    def test_a_when_with_no_condition_is_rejected(self):
+        for line in ("MOCK CALL 'DSPTCH' WHEN", "VERIFY CALL 'DSPTCH' WHEN HAPPENED ONCE"):
+            with self.subTest(line):
+                block = (line,) if line.startswith("VERIFY") else (line, "END-MOCK")
+                self.assert_rejected(self.case(*block), line, "CALL ... WHEN needs a condition")
+
+    def test_a_condition_past_column_72_is_rejected(self):
+        # written by hand, since fixed() refuses a line past column 72: each
+        # line takes 73 bytes, and the second only 72 characters (Ñ takes two)
+        for block in (("MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0101 AND CTL-FUNC = 'GU   '", "END-MOCK"),
+                      ("VERIFY CALL 'DSP' WHEN WS-CITY = 'MUÑO' HAPPENED AT LEAST 2 TIMES",)):
+            with self.subTest(block[0]):
+                self.src = "".join(" " * 7 + ln + "\n" for ln in self.case(*block).splitlines())
+                self.assertEqual(width(self.src.splitlines()[3]), 73)
+                with self.assertRaises(DslError) as caught:
+                    parse_dsl(self.write("SUITE.cblt", self.src))
+                self.assertEqual(caught.exception.kw["line"], 4)
+                self.assertIn("goes past column 72, counted in bytes", caught.exception.kw["detail"])
+
+    def test_a_condition_with_a_literal_not_closed_is_rejected(self):
+        for line in ("MOCK CALL 'DSPTCH' WHEN CTL-FUNC = 'GU", 'MOCK CALL \'DSPTCH\' WHEN WS-NAME = "O\'NEIL'):
+            with self.subTest(line):
+                self.assert_rejected(self.case(line, "END-MOCK"), line, "a literal of the condition is not closed")
+
+    def test_a_condition_that_names_return_code_makes_the_suite_use_it(self):
+        self.assertTrue(suite_uses_return_code(self.suite(self.case(
+            "VERIFY CALL 'DSPTCH' WHEN RETURN-CODE = 4 NEVER HAPPENED"))))
+
+
 class ParseVerifyTest(unittest.TestCase):
     def fields(self, text):
         v = parse_verify(7, text)
@@ -753,6 +844,13 @@ class ParseVerifyTest(unittest.TestCase):
                 with self.subTest(count=count, form=form):
                     detail = self.assert_rejected("PARAGRAPH 1000-TICK " + form.format(count))
                     self.assertIn(f"the count {count} is above {MAX_VERIFY_COUNT}", detail)
+
+    def test_a_condition_can_hold_the_words_of_a_count_in_a_literal(self):
+        v = parse_verify(7, "CALL 'DSPTCH' WHEN WS-MSG = 'NEVER HAPPENED' HAPPENED ONCE")
+        self.assertEqual((v.cond, v.mode, v.count), ("WS-MSG = 'NEVER HAPPENED'", "exact", 1))
+
+    def test_a_verify_with_no_when_has_no_condition(self):
+        self.assertIsNone(parse_verify(7, "CALL 'RATES' HAPPENED ONCE").cond)
 
     def test_leading_zeros_do_not_count_against_the_limit(self):
         self.assertEqual(self.fields("CALL 'RATES' HAPPENED 0000000000000002 TIMES"), ("CALL", "'RATES'", "exact", 2))

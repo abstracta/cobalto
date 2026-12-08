@@ -569,6 +569,168 @@ TICKER_SUITE = """
 """
 
 
+# A dispatcher: one program name, and the control block says what to do.
+# The other CALLs pass first arguments that a failure does not show.
+DISP_PROGRAM = program_text("""
+    MAIN-PARA.
+        MOVE 0101 TO CTL-ACTIVITY
+        CALL 'DSPTCH' USING CTL-BLOCK
+        MOVE 0202 TO CTL-ACTIVITY
+        CALL 'DSPTCH' USING BY CONTENT CTL-BLOCK
+            NOT ON EXCEPTION
+                MOVE 'Y' TO WS-DONE
+        END-CALL
+        CALL 'DSPNUM' USING WS-NUM
+        CALL 'DSPBIN' USING BIN-BLOCK
+        CALL 'DSPLIT' USING 'GU  '
+        CALL 'DSPSUB' USING CTL-FUNC OF CTL-BLOCK
+        STOP RUN.
+""", data="""
+    01  CTL-BLOCK.
+        05  CTL-ACTIVITY          PIC 9(4).
+        05  CTL-FUNC              PIC X(4).
+    01  BIN-BLOCK.
+        05  BIN-ACT               PIC S9(4) COMP.
+        05  BIN-FUNC              PIC X(4).
+    01  WS-NUM                    PIC 9(4).
+    01  WS-DONE                   PIC X.
+""", program_id="DISPPROG")
+
+
+class MockWhenTest(TempDirTestCase):
+    """MOCK CALL ... WHEN and VERIFY CALL ... WHEN: the variants of one
+    target that a condition on the arguments chooses (#79)."""
+
+    def generate(self, *cases):
+        prog_path, _ = self.write_cobol(DISP_PROGRAM, "DISPPROG.cbl")
+        self.suite_path = self.write("SUITE.cblt", fixed(cases_text("DISPPROG", *cases)))
+        self.suite = parse_dsl(self.suite_path)
+        self.writer, _ = inprog.generate(self.suite, prog_path, [])
+        return [ln.strip() for ln in self.writer.lines]
+
+    def site(self, lines, k=0):
+        """The lines of the k-th EVALUATE TRUE of the copy, up to its END-EVALUATE."""
+        starts = [i for i, ln in enumerate(lines) if ln == "EVALUATE TRUE"]
+        i = starts[k]
+        return lines[i:lines.index("END-EVALUATE", i) + 1]
+
+    WHEN_CASE = ("MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0101\n    MOVE 'A' TO WS-DONE\nEND-MOCK\n"
+                 "MOCK CALL 'DSPTCH'\n    MOVE 'P' TO WS-DONE\nEND-MOCK\n"
+                 "MOCK CALL 'DSPTCH' WHEN CTL-FUNC = 'GU  '\n    MOVE 'B' TO WS-DONE\nEND-MOCK\nRUN")
+
+    def test_the_variants_with_when_go_first_in_their_order_then_the_one_without(self):
+        site = self.site(self.generate(self.WHEN_CASE))
+        whens = [ln for ln in site if ln.startswith("WHEN ")]
+        self.assertRegex(whens[0], r"^WHEN CBLT-MODE\((\d+)\) = 1 AND \(CTL-ACTIVITY = 0101\)$")
+        self.assertRegex(whens[1], r"^WHEN CBLT-MODE\((\d+)\) = 1 AND \(CTL-FUNC = 'GU  '\)$")
+        self.assertRegex(whens[2], r"^WHEN CBLT-MODE\((\d+)\) = 1$")
+        self.assertRegex(whens[3], r"^WHEN CBLT-MODE\((\d+)\) = 1$")
+        self.assertEqual(whens[4], "WHEN OTHER")
+        self.assertEqual(len(whens), 5)
+        # each branch has its own block, and the last one before OTHER fails the case
+        self.assertEqual([ln for ln in site if ln.startswith("MOVE '")],
+                         ["MOVE 'A' TO WS-DONE", "MOVE 'B' TO WS-DONE", "MOVE 'P' TO WS-DONE"])
+        branch = site[site.index(whens[3]):site.index("WHEN OTHER")]
+        self.assertEqual(branch[-1], "GO TO CBLT-CALL-NO-MOCK")
+        self.assertIn("CALL 'DSPTCH' USING CTL-BLOCK", site[site.index("WHEN OTHER"):])
+
+    def test_a_case_turns_on_each_variant_and_the_check_for_a_call_with_no_match(self):
+        lines = self.generate(self.WHEN_CASE)
+        whens = [ln for ln in self.site(lines) if ln.startswith("WHEN CBLT-MODE")]
+        slot_a, slot_b, plain, flag = (re.search(r"CBLT-MODE\((\d+)\)", ln).group(1) for ln in whens)
+        case = lines[lines.index("PERFORM CBLT-BEFORE"):lines.index("MOVE 1 TO CBLT-RESUME")]
+        self.assertEqual(case[1:], [f"MOVE 1 TO CBLT-MODE({slot_a})", f"MOVE 1 TO CBLT-MODE({flag})",
+                                    f"MOVE 1 TO CBLT-MODE({plain})",
+                                    f"MOVE 1 TO CBLT-MODE({slot_b})", f"MOVE 1 TO CBLT-MODE({flag})"])
+        self.assertEqual(len({slot_a, slot_b, plain, flag}), 4)
+
+    def test_each_variant_counts_its_own_calls_and_the_target_counts_them_all(self):
+        site = self.site(self.generate(self.WHEN_CASE))
+        adds = [ln for ln in site if ln.startswith("ADD 1 TO CBLT-HIT(")]
+        moves = [ln for ln in site if ln.endswith("TO CBLT-CALL-COUNT")]
+        self.assertEqual(len(adds), 2)
+        self.assertEqual([m.split()[1] for m in moves[:2]], [a.split()[3] for a in adds])
+        self.assertNotIn(moves[2].split()[1], [a.split()[3] for a in adds])
+
+    def test_a_call_with_no_match_fails_with_the_first_60_bytes_of_its_argument(self):
+        lines = self.generate(self.WHEN_CASE)
+        site = self.site(lines)
+        self.assertIn("MOVE CTL-BLOCK TO CBLT-ACT(1:60)", site)
+        self.assertIn('MOVE "CALL with no matching WHEN at " TO CBLT-MSG(1:30)', site)
+        self.assertIn('MOVE "DISPPROG.cbl:', " ".join(site))
+        # BY CONTENT does not hide the argument
+        self.assertIn("MOVE CTL-BLOCK TO CBLT-ACT(1:60)", self.site(lines, 1))
+        paragraph = lines[lines.index("CBLT-CALL-NO-MOCK."):]
+        self.assertEqual([ln for ln in paragraph[:6] if not ln.startswith("*>")],
+                         ["CBLT-CALL-NO-MOCK.", 'CALL "CBLTEQ" USING CBLT-CTX', "ADD 1 TO CBLT-CASE-NR",
+                          "GO TO CBLT-DISPATCH."])
+
+    def test_an_argument_that_a_move_does_not_show_gives_the_call(self):
+        for target in ("DSPNUM", "DSPBIN", "DSPLIT", "DSPSUB"):
+            with self.subTest(target):
+                site = self.site(self.generate(f"MOCK CALL '{target}' WHEN WS-NUM = 1\nEND-MOCK\nRUN"))
+                self.assertFalse([ln for ln in site if "CBLT-ACT(1:60)" in ln])
+                self.assertIn(f"MOVE \"CALL '{target}'\" TO CBLT-ACT(1:{len(target) + 7})", site)
+
+    def test_a_verify_with_when_counts_before_any_mock_with_or_without_one(self):
+        lines = self.generate("MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0101\nEND-MOCK\nRUN\n"
+                              "VERIFY CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0202 HAPPENED ONCE\n"
+                              "VERIFY CALL 'DSPNUM' WHEN WS-NUM = 0 NEVER HAPPENED")
+        for cond, call in (("CTL-ACTIVITY = 0202", "EVALUATE TRUE"), ("WS-NUM = 0", "CALL 'DSPNUM' USING WS-NUM")):
+            with self.subTest(cond):
+                at = lines.index(f"IF ({cond})")
+                counter = re.match(r"ADD 1 TO (CBLT-HIT\(\d+\))$", lines[at + 1]).group(1)
+                self.assertEqual(lines[at + 2:at + 5], ["ON SIZE ERROR CONTINUE", "END-ADD", "END-IF"])
+                self.assertEqual(lines[at + 5], call)
+                self.assertIn(f"MOVE {counter} TO CBLT-ACT-NUM", lines)
+
+    def test_a_variant_that_does_not_return_skips_the_not_on_exception(self):
+        site = self.site(self.generate("MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0202\n    STOP RUN\nEND-MOCK\nRUN"), 1)
+        stop = site.index("SET CBLT-STOPPED TO TRUE")
+        self.assertEqual(site[stop + 4:stop + 7], ["IF CBLT-NOT-STOPPED", "MOVE 'Y' TO WS-DONE", "END-IF"])
+
+    def test_a_long_condition_is_split_within_72_columns(self):
+        self.generate("MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY > 0 AND CTL-FUNC = 'GU'\nEND-MOCK\nRUN")
+        self.assertTrue(all(width(ln) <= 72 for ln in self.writer.lines))
+        text = "\n".join(self.writer.lines)
+        self.assertIn("AND (CTL-ACTIVITY > 0 AND CTL-FUNC =\n", text)
+        self.assertRegex(text, r"\n {15}'GU'\)\n")
+
+    def test_a_mock_with_no_when_in_before_each_answers_what_the_case_does_not(self):
+        prog_path, _ = self.write_cobol(DISP_PROGRAM, "DISPPROG.cbl")
+        suite = parse_dsl(self.write("SUITE.cblt", fixed("""
+            TESTSUITE TSTDISP 'dispatcher'
+            PROGRAM DISPPROG
+            BEFORE-EACH
+                MOCK CALL 'DSPTCH'
+                    MOVE 'P' TO WS-DONE
+                END-MOCK
+            END-BEFORE
+            TESTCASE 'one activity'
+                MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0101
+                    MOVE 'A' TO WS-DONE
+                END-MOCK
+                RUN
+        """)))
+        writer, _ = inprog.generate(suite, prog_path, [])
+        lines = [ln.strip() for ln in writer.lines]
+        whens = [ln for ln in self.site(lines) if ln.startswith("WHEN ")]
+        self.assertRegex(whens[0], r"AND \(CTL-ACTIVITY = 0101\)$")
+        plain = re.match(r"WHEN (CBLT-MODE\(\d+\)) = 1$", whens[1]).group(1)
+        before = lines[lines.index("CBLT-BEFORE."):lines.index("CBLT-AFTER.")]
+        self.assertIn(f"MOVE 1 TO {plain}", before)
+
+    def test_a_suite_with_no_when_has_no_evaluate_true(self):
+        lines = self.generate("MOCK CALL 'DSPTCH'\nEND-MOCK\nRUN\nVERIFY CALL 'DSPTCH' HAPPENED 2 TIMES")
+        self.assertNotIn("EVALUATE TRUE", lines)
+        self.assertFalse([ln for ln in lines if "CBLT-CALL-NO-MOCK" in ln])
+
+    def test_a_condition_on_the_arguments_keeps_the_case_an_interface_case(self):
+        self.generate("MOCK CALL 'DSPTCH' WHEN CTL-ACTIVITY = 0101\nEND-MOCK\nRUN\n"
+                      "VERIFY CALL 'DSPTCH' WHEN CTL-FUNC = 'GU  ' NEVER HAPPENED")
+        self.assertEqual(self.suite.cases[0].kind, "interface")
+
+
 class CounterTest(TempDirTestCase):
     def setUp(self):
         super().setUp()

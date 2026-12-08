@@ -1,0 +1,48 @@
+# Installs GnuCOBOL on an Ubuntu runner from the .deb files of the release's
+# gnucobol3 package (GnuCOBOL 3.1.2 on Ubuntu 24.04), kept in the Actions
+# cache between runs.
+#
+# The packages themselves are small (1.4 MB), but the Ubuntu mirror that the
+# runners use is sometimes slow: "apt-get update" and the download then take
+# from two to five minutes instead of ten seconds. With the cache, a run only
+# reaches the mirror when the cache is missing: the first run of a new key, or
+# after seven days without a run. Raise the "v1" of the key to download the
+# packages again.
+#
+# The cached files are the packages of the gnucobol3 package and of its two
+# libraries; the rest of what they depend on is already on the runner image.
+# When the image stops providing one of those dependencies, dpkg fails, and
+# the step falls back to apt with a warning.
+name: Install GnuCOBOL
+description: The gnucobol3 package of the runner's Ubuntu release, with its .deb files cached.
+runs:
+  using: composite
+  steps:
+    - name: Ubuntu release of the runner
+      id: release
+      shell: bash
+      run: |
+        . /etc/os-release
+        echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+    - name: Cached packages
+      id: cache
+      uses: actions/cache@v6
+      with:
+        path: ~/gnucobol-debs
+        key: gnucobol3-${{ steps.release.outputs.release }}-${{ runner.arch }}-v1
+    - name: Download the packages
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        mkdir -p ~/gnucobol-debs
+        cd ~/gnucobol-debs
+        apt-get download gnucobol3 libcob4t64 libcob4-dev
+    - name: Install the packages
+      shell: bash
+      run: |
+        if ! sudo dpkg -i ~/gnucobol-debs/*.deb; then
+          echo "::warning::dpkg could not install the cached GnuCOBOL packages; installing their dependencies with apt"
+          sudo apt-get update
+          sudo apt-get install -y -f --no-install-recommends
+        fi

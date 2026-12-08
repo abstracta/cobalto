@@ -98,6 +98,12 @@ field of its WORKING-STORAGE, and the LINKAGE items become WORKING-STORAGE items
                                         For a routine that does not return (an abend
                                         routine), a STOP RUN alone on its line in the
                                         block, or in a MOCK PARAGRAPH, ends the program
+  MOCK CALL 'PROG' WHEN cond ... END-MOCK  only the CALLs in which the COBOL
+                                        condition holds (one per activity of a
+                                        dispatcher: WHEN CTL-ACTIVITY = 0101); the
+                                        first one that holds answers, a MOCK CALL
+                                        without WHEN answers the rest, and with no
+                                        such MOCK an unmatched CALL fails the case
   MOCK FILE file                        replaces OPEN/CLOSE/READ/WRITE/REWRITE/
       ON READ                           DELETE/START on the file; in ON READ you
           EVALUATE CBLT-READ-COUNT      fill in the FD record (1st read:
@@ -114,6 +120,7 @@ field of its WORKING-STORAGE, and the LINKAGE items become WORKING-STORAGE items
   VERIFY CALL 'PROG' HAPPENED ONCE            NO MORE THAN n TIMES); also VERIFY
   VERIFY READ file HAPPENED n TIMES           WRITE|REWRITE|DELETE|START|OPEN|CLOSE,
                                               VERIFY SQL, VERIFY CLOCK, VERIFY STOP
+  VERIFY CALL 'PROG' WHEN cond NEVER HAPPENED counts the CALLs where cond holds
   RUN                                   executes the whole original flow from its
   RUN USING arg1 arg2 ...               entry point; with USING it sets the parameters of
                                         PROCEDURE DIVISION USING by position and on
@@ -123,7 +130,8 @@ field of its WORKING-STORAGE, and the LINKAGE items become WORKING-STORAGE items
                                         the process: CBLT-STOPPED is left TRUE and
                                         VERIFY STOP HAPPENED ONCE checks it.
   Inside a MOCK CALL, CBLT-CALL-COUNT is 1 on the first call of the case,
-  2 on the second, etc. (to answer differently on each call).
+  2 on the second, etc. (to answer differently on each call); in a MOCK CALL
+  ... WHEN it counts only the calls that variant answered.
 A MOCK applies only to the TESTCASE that declares it (or to all of them if it is in BEFORE-EACH).
 
 TWO KINDS OF CASE (Cobalto classifies them and shows them in the report):
