@@ -2,7 +2,7 @@
 
 Changes to the Cobalto CLI: the commands, the suite language, the COBOL core, the built-in profiles and the files it writes. The VS Code extension has its own [changelog](vscode-cobalto/CHANGELOG.md).
 
-Until 1.0, a minor version can change the CLI, the suite language and the file formats. Every such change is listed here. Each section is headed `## X.Y.Z - YYYY-MM-DD`, or `## X.Y.Z - Unreleased` while it is being prepared; the release workflow refuses to publish a version whose section has no date.
+Until 1.0, a minor version can change the CLI, the suite language and the file formats. Every such change is listed here. Each section is headed `## X.Y.Z - YYYY-MM-DD`, or `## X.Y.Z - Unreleased` while it is being prepared; the release workflow refuses to publish a version whose section has no date. The entries of the changes merged since the last release are in [changelog.d/](changelog.d/), one file each, until a release moves them into the `Unreleased` section.
 
 ## 0.9.0 - Unreleased
 

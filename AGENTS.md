@@ -66,14 +66,14 @@ Three traps:
 - A unit test in `tests/unit/` for each module it touches.
 - A scenario in `tests/cli/selftest.py` if it changes what the CLI prints, writes or returns.
 - Unit tests for the modules of the extension that do not depend on VS Code, if it touches `vscode-cobalto/`.
-- An entry in [CHANGELOG.md](CHANGELOG.md) if it changes the CLI, the suite language, the COBOL core, the built-in profiles or the files the CLI writes. It goes in the section headed `Unreleased`, and says what a user sees: the behavior before, the behavior now, and the issue it closes. A change to the extension goes in [vscode-cobalto/CHANGELOG.md](vscode-cobalto/CHANGELOG.md) instead; the extension has its own version.
+- A changelog entry if it changes the CLI, the suite language, the COBOL core, the built-in profiles or the files the CLI writes. It is a new file in [changelog.d/](changelog.d/), named after the branch without its type (`52-non-ascii-reports.md`), never an edit of [CHANGELOG.md](CHANGELOG.md): two pull requests that add a line to the same section of that file conflict with each other. The entry starts with `- ` and says what a user sees: the behavior before, the behavior now, and the issue it closes. A change to the extension goes in [vscode-cobalto/CHANGELOG.md](vscode-cobalto/CHANGELOG.md) instead; the extension has its own version.
 - The documentation that describes what changed:
   - [docs/reference.md](docs/reference.md) for anything a user can type, read or configure. A statement that something is verified names the compiler, its version and the platform it was verified with, and so does the profiles table.
   - [docs/design.md](docs/design.md) when a mechanism changes: the generated COBOL, the results protocol, in-program mode, coverage or the profiles.
   - The skill in [.claude/skills/cobalto/](.claude/skills/cobalto/) when the suite language, a command or a message that an agent acts on changes: `SKILL.md` and `references/dsl.md` are copied into other projects, and agents write suites from them.
   - The roadmap table of [README.md](README.md) when the change moves one of its rows.
 
-Do not raise `__version__` in `src/cobalto/__init__.py`, date a section of the changelog or create a tag as part of a change. Those belong to a release, which a maintainer does with the steps in [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
+Do not raise `__version__` in `src/cobalto/__init__.py`, move the entries of `changelog.d/` into `CHANGELOG.md`, date a section of the changelog or create a tag as part of a change. Those belong to a release, which a maintainer does with the steps in [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## Branches, commits and pull requests
 
