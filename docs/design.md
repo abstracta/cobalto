@@ -180,7 +180,7 @@ It does not validate syntax or resolve types, and when it meets something it doe
 `build/<suite>.cbl` is built like this:
 
 1. The source up to `WORKING-STORAGE` is copied line by line, with `COPY` expanded and the `PROGRAM-ID` renamed to the id of the suite. The original keeps its name and is still compiled, so external and in-program suites of the same program live in one executable.
-2. The `LINKAGE` items of the original move to `WORKING-STORAGE`, where test cases can set them. Cobalto's control items and the suite's own `WORKING-STORAGE` follow. The only `LINKAGE` left is `CBLT-CTX`, and the header becomes `PROCEDURE DIVISION USING CBLT-CTX` (with a second item, `CBLT-MORE`, when a stop can leave the copy, 6.4). For the driver, an in-program copy is one more suite.
+2. The `LINKAGE` items of the original move to `WORKING-STORAGE`, where test cases can set them. Cobalto's control items and the suite's own `WORKING-STORAGE` follow. The only `LINKAGE` left is `CBLT-CTX`, and the header becomes `PROCEDURE DIVISION USING CBLT-CTX` (with a second item, `CBLT-MORE`, when a stop can leave the copy, 6.4). For the driver, an in-program copy is one more suite. An `ENTRY` of the original, whose `USING` items have to be in `LINKAGE`, becomes `CONTINUE`: the copy is never called by that name, and the original defines it.
 3. At the start of the `PROCEDURE DIVISION`, after `DECLARATIVES` if any, go the test paragraphs: a dispatcher, a reset, the before and after blocks, and one paragraph per test case.
 4. The rest of the program is copied line by line, except for the points that are rewritten.
 
