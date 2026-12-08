@@ -1,10 +1,19 @@
 """Unit tests for cobalto.suggest: the changes it makes to a suite without a
 model (fill_expected) and the check of its lines (lint_suite), with text
-outside ASCII, which the generated COBOL counts in bytes."""
+outside ASCII, which the generated COBOL counts in bytes; and where the api
+backend sends its requests (api_endpoint, call_api), against a server on
+this machine only: no test reaches Anthropic's API or any other host."""
+import http.server
+import json
+import os
+import threading
 import unittest
+import urllib.error
+from unittest import mock
 
 import support  # noqa: F401  (puts src/ on sys.path)
 
+from cobalto import suggest
 from cobalto.cobolgen import cut, width
 from cobalto.suggest import SYSTEM, fill_expected, lint_suite
 
@@ -72,6 +81,144 @@ class LintSuiteTest(unittest.TestCase):
         line = "           MOVE 'Ñ" + "B" * 41 + "' TO WS-NAME"
         self.assertEqual(width(line), 72)
         self.assertEqual(lint_suite(line + "\n"), "")
+
+
+class ApiEndpointTest(unittest.TestCase):
+    """ANTHROPIC_BASE_URL, read as Anthropic's SDKs read it (#84). The
+    environment of a Claude Code session may set it, so each test sets it
+    or removes it."""
+
+    def endpoint(self, value):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("ANTHROPIC_BASE_URL", None)
+            if value is not None:
+                os.environ["ANTHROPIC_BASE_URL"] = value
+            return suggest.api_endpoint()
+
+    def refused(self, value):
+        with self.assertRaises(suggest.SuggestError) as caught:
+            self.endpoint(value)
+        self.assertEqual(caught.exception.code, "E601")
+        return caught.exception.message
+
+    def test_unset_or_empty_it_is_anthropics_api(self):
+        for value in (None, "", "   "):
+            with self.subTest(value=value):
+                self.assertEqual(self.endpoint(value), ("https://api.anthropic.com/v1/messages", "default"))
+
+    def test_the_variable_is_the_base_and_the_path_of_the_api_goes_after_it(self):
+        for value, url in (("https://gateway.example", "https://gateway.example/v1/messages"),
+                           ("https://gateway.example/", "https://gateway.example/v1/messages"),
+                           (" https://gateway.example/llm/anthropic ", "https://gateway.example/llm/anthropic/v1/messages"),
+                           ("http://127.0.0.1:8080", "http://127.0.0.1:8080/v1/messages"),
+                           ("https://gateway.example/llm?", "https://gateway.example/llm/v1/messages")):
+            with self.subTest(value=value):
+                self.assertEqual(self.endpoint(value), (url, "ANTHROPIC_BASE_URL"))
+
+    def test_a_value_that_is_not_an_http_url_is_refused_before_any_request(self):
+        for value in ("gateway.example:8080", "gateway.example", "ftp://gateway.example", "https://"):
+            with self.subTest(value=value):
+                self.assertIn("is not an http:// or https:// URL", self.refused(value))
+
+    def test_a_secret_in_the_url_is_refused_and_never_shown(self):
+        for value in ("https://someone:SECRET1@gateway.example", "https://gateway.example/?token=SECRET1",
+                      "https://gateway.example/#SECRET1"):
+            with self.subTest(value=value):
+                message = self.refused(value)
+                self.assertIn("a user, a password, a query or a fragment", message)
+                self.assertNotIn("SECRET1", message)
+
+    def test_a_port_that_is_not_a_number_is_refused(self):
+        self.assertIn("port that is not a number", self.refused("https://gateway.example:abc"))
+
+
+class StubGateway(http.server.BaseHTTPRequestHandler):
+    """A gateway on 127.0.0.1 that keeps the request and gives back the
+    answer the test chose."""
+    answer = (200, "application/json", b"{}")
+    seen = []
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        StubGateway.seen.append((self.path, dict(self.headers), json.loads(body)))
+        status, kind, data = StubGateway.answer
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+class CallApiTest(unittest.TestCase):
+    """call_api against a stub gateway on this machine, with a made-up key."""
+    KEY = "sk-test-not-a-real-key"
+    TEXT = {"content": [{"type": "text", "text": "the suite"}], "stop_reason": "end_turn"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.HTTPServer(("127.0.0.1", 0), StubGateway)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}/llm"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def call(self, status, kind, data):
+        StubGateway.answer, StubGateway.seen = (status, kind, data), []
+        with mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": self.base, "ANTHROPIC_API_KEY": self.KEY}):
+            return suggest.call_api({"model": "a-model", "timeout": 10}, "the system", "the prompt", False)
+
+    def failed(self, status, kind, data):
+        with self.assertRaises(suggest.SuggestError) as caught:
+            self.call(status, kind, data)
+        self.assertEqual(caught.exception.code, "E601")
+        return caught.exception.message
+
+    def test_the_request_goes_to_the_gateway_with_the_same_headers_and_body(self):
+        self.assertEqual(self.call(200, "application/json", json.dumps(self.TEXT).encode()), "the suite")
+        [(path, headers, body)] = StubGateway.seen
+        self.assertEqual(path, "/llm/v1/messages")
+        headers = {k.lower(): v for k, v in headers.items()}
+        self.assertEqual(headers["x-api-key"], self.KEY)
+        self.assertEqual(headers["anthropic-version"], suggest.API_VERSION)
+        self.assertEqual(headers["anthropic-beta"], suggest.API_BETA)
+        self.assertEqual(body["model"], "a-model")
+        self.assertEqual(body["system"], "the system")
+        self.assertEqual(body["messages"], [{"role": "user", "content": "the prompt"}])
+        self.assertEqual((body["fallbacks"], body["output_config"]), ("default", {"effort": "high"}))
+
+    def test_a_gateway_that_rejects_a_field_gives_its_status_and_message(self):
+        error = {"type": "error", "error": {"type": "invalid_request_error",
+                                            "message": "fallbacks: Extra inputs are not permitted"}}
+        message = self.failed(400, "application/json", json.dumps(error).encode())
+        self.assertIn("HTTP 400 invalid_request_error: fallbacks: Extra inputs are not permitted", message)
+
+    def test_an_answer_that_is_not_json_is_a_failure_of_the_backend(self):
+        message = self.failed(200, "text/html", b"<html>Sign in</html>")
+        self.assertIn("/llm/v1/messages is not JSON", message)
+
+    def test_json_that_is_not_a_messages_response_is_a_failure_of_the_backend(self):
+        self.assertIn("not a response of the Messages API", self.failed(200, "application/json", b'{"ok": true}'))
+
+    def test_without_the_variable_the_request_goes_to_anthropics_api(self):
+        # urlopen is replaced, so that nothing leaves this machine
+        sent = []
+
+        def refuse(req, timeout):
+            sent.append(req.full_url)
+            raise urllib.error.URLError("not sent in a test")
+
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": self.KEY}), \
+                mock.patch.object(suggest.urllib.request, "urlopen", refuse):
+            os.environ.pop("ANTHROPIC_BASE_URL", None)
+            with self.assertRaises(suggest.SuggestError):
+                suggest.call_api({}, "the system", "the prompt", False)
+        self.assertEqual(sent, ["https://api.anthropic.com/v1/messages"])
 
 
 if __name__ == "__main__":
