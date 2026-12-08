@@ -1360,5 +1360,26 @@ class SourceNotUtf8Test(PlanTestCase):
         self.assertIn('WHEN "Ñ"', "\n".join(lines))
 
 
+class PlanUnnamedItemTest(PlanTestCase):
+    """A data item with no name (an implicit FILLER) does not stop the plan."""
+
+    def test_the_plan_knows_only_the_items_with_a_name(self):
+        plan = self.plan_body("""
+            MAIN-PARA.
+                IF WS-OK
+                    MOVE "AB12" TO WS-CODE
+                END-IF
+                GOBACK.
+        """, data="""
+            01  WS-LINE.
+                05  WS-CODE               PIC X(4).
+                05                        PIC X(2) VALUE SPACES.
+                05  WS-FLAG               PIC X.
+                    88  WS-OK             VALUE "Y".
+        """)
+        self.assertEqual(plan.data_names, {"WS-LINE", "WS-CODE", "WS-FLAG"})
+        self.assertEqual(plan.cond_names, {"WS-OK"})
+
+
 if __name__ == "__main__":
     unittest.main()
