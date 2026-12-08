@@ -23,6 +23,10 @@ are recorded under "batch-step/<profile>".
 After --update, read the diff of expected.json before committing it: it is
 the statement of what the examples are supposed to do.
 
+A profile that needs an option of cobc that an older GnuCOBOL lacks (NEEDS)
+is skipped where cobc rejects it, with a SKIP line and a count in the
+summary; its recorded outcome is neither compared nor rewritten.
+
 Needs GnuCOBOL (cobc) and Python 3.9+. Standard library only.
 """
 import concurrent.futures
@@ -46,9 +50,18 @@ ENV = dict(os.environ, PYTHONPATH=os.pathsep.join(
 PROFILES = {
     "gnucobol": ["--coverage"],
     "gnucobol-ibm": ["--coverage"],
+    "gnucobol-ibm-ebcdic": ["--coverage"],
     "gnucobol-mf": ["--coverage"],
     "gnucobol-coverage": [],
     "remote-sim": ["--coverage"],
+}
+
+# Profile -> an option of cobc that it needs and an older GnuCOBOL lacks.
+# Where cobc rejects the option, the runs of that profile are skipped, and
+# the summary says so: GnuCOBOL 3.1.2, the version CI runs on Ubuntu, has
+# no -fdefault-colseq
+NEEDS = {
+    "gnucobol-ibm-ebcdic": "-fdefault-colseq=EBCDIC",
 }
 
 # Project -> folder. The key in expected.json is the profile for the main
@@ -62,6 +75,20 @@ PROJECTS = {
 def runs(profiles):
     """(key in expected.json, project, profile) for each run, main project first."""
     return [(f"{name}/{p}" if name else p, name, p) for name in PROJECTS for p in profiles]
+
+
+def cobc_accepts(option):
+    """Whether cobc checks a program of one statement with the option."""
+    with tempfile.TemporaryDirectory(prefix="cobalto-probe-") as tmp:
+        src = os.path.join(tmp, "PROBE.cbl")
+        with open(src, "w", encoding="ascii") as fh:
+            fh.write("       IDENTIFICATION DIVISION.\n       PROGRAM-ID. PROBE.\n"
+                     "       PROCEDURE DIVISION.\n           STOP RUN.\n")
+        try:
+            r = subprocess.run(["cobc", "-fsyntax-only", option, src], capture_output=True, text=True)
+        except OSError:
+            return False
+        return r.returncode == 0
 
 
 def run_profile(name, profile):
@@ -113,20 +140,29 @@ def main():
         print(f"unknown profile(s): {', '.join(unknown)}; available: {', '.join(PROFILES)}")
         return 2
     profiles = args or list(PROFILES)
-    todo = runs(profiles)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(todo)) as pool:
-        outcomes = dict(zip([key for key, _, _ in todo], pool.map(lambda r: run_profile(r[1], r[2]), todo)))
+    # a profile this cobc cannot build is skipped, never compared: its
+    # recorded outcome stays as it is, and the summary counts it
+    lacking = {p: NEEDS[p] for p in profiles if p in NEEDS and not cobc_accepts(NEEDS[p])}
+    skipped = runs([p for p in profiles if p in lacking])
+    todo = runs([p for p in profiles if p not in lacking])
+    outcomes = {}
+    if todo:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(todo)) as pool:
+            outcomes = dict(zip([key for key, _, _ in todo], pool.map(lambda r: run_profile(r[1], r[2]), todo)))
     expected = {}
     if os.path.exists(EXPECTED):
         with open(EXPECTED, encoding="utf-8") as fh:
             expected = json.load(fh)
+    for key, _, profile in skipped:
+        print(f"  SKIP {key:29s} cobc does not accept {lacking[profile]}")
     if update:
         expected.update(outcomes)
         with open(EXPECTED, "w", encoding="utf-8") as fh:
             json.dump({k: expected[k] for k, _, _ in runs(list(PROFILES)) if k in expected}, fh,
                       indent=2, ensure_ascii=False)
             fh.write("\n")
-        print(f"{EXPECTED} rewritten for: {', '.join(key for key, _, _ in todo)}")
+        print(f"{EXPECTED} rewritten for: {', '.join(key for key, _, _ in todo) or 'none'}"
+              + (f"; not for the {len(skipped)} skipped" if skipped else ""))
         return 0
     failed = 0
     for key, _, _ in todo:
@@ -138,7 +174,8 @@ def main():
         for d in diffs:
             print(f"         {d}")
         failed += bool(diffs)
-    print(f"\n{len(todo) - failed} of {len(todo)} runs as expected")
+    print(f"\n{len(todo) - failed} of {len(todo)} runs as expected"
+          + (f", {len(skipped)} skipped: this cobc lacks an option they need" if skipped else ""))
     return 1 if failed else 0
 
 

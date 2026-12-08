@@ -1466,6 +1466,7 @@ def profiles_json(p):
     assert by_name["gnucobol"]["description"] == "Site compiler", by_name["gnucobol"]
     assert by_name["strict"] == {"name": "strict", "kind": "local", "description": "Strict"}, by_name["strict"]
     assert by_name["vms-vsi-cobol"]["kind"] == "remote" and "gnucobol-ibm" in by_name, sorted(by_name)
+    assert by_name["gnucobol-ibm-ebcdic"]["kind"] == "local", sorted(by_name)
     assert " * gnucobol" in r.stderr, r.stderr
 
 

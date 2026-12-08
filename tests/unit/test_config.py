@@ -56,8 +56,8 @@ class DefaultsTest(ConfigTestCase):
 
 
 class BuiltinProfilesTest(ConfigTestCase):
-    DOCUMENTED = ("gnucobol", "gnucobol-coverage", "gnucobol-debug", "gnucobol-ibm", "gnucobol-mf",
-                  "microfocus", "remote-sim", "vms-vsi-cobol")
+    DOCUMENTED = ("gnucobol", "gnucobol-coverage", "gnucobol-debug", "gnucobol-ibm", "gnucobol-ibm-ebcdic",
+                  "gnucobol-mf", "microfocus", "remote-sim", "vms-vsi-cobol")
 
     def test_documented_profiles_ship_with_the_cli(self):
         profiles = self.project({})["profiles"]
@@ -79,9 +79,24 @@ class BuiltinProfilesTest(ConfigTestCase):
 
     def test_profiles_that_compile_with_cobc_have_no_sql_precompiler(self):
         profiles = config.builtin_profiles()
-        for name in ("gnucobol", "gnucobol-coverage", "gnucobol-debug", "gnucobol-ibm", "gnucobol-mf", "remote-sim"):
+        for name in ("gnucobol", "gnucobol-coverage", "gnucobol-debug", "gnucobol-ibm", "gnucobol-ibm-ebcdic",
+                     "gnucobol-mf", "remote-sim"):
             with self.subTest(profile=name):
                 self.assertEqual(profiles[name].get("exec_sql"), "mock")
+
+    def test_the_ebcdic_profile_compiles_the_core_apart_in_the_native_order(self):
+        # The program, the driver and the suites compare in EBCDIC order and
+        # keep the sign as z/OS does. The core gets the same sign, since it
+        # reads the numbers of the context, but not the order: its check for
+        # bytes below SPACE would replace bytes of UTF-8 text in the reports (#82)
+        core, rest = config.builtin_profiles()["gnucobol-ibm-ebcdic"]["compile"].split(" && ")
+        self.assertTrue(core.startswith("cobc -c -std=ibm -fsign=EBCDIC "), core)
+        self.assertNotIn("colseq", core)
+        self.assertIn("{lib}/CBLTLIB.cbl", core)
+        self.assertTrue(rest.startswith("cobc -x -std=ibm -fdefault-colseq=EBCDIC -fsign=EBCDIC "), rest)
+        self.assertNotIn("CBLTLIB.cbl", rest)
+        for field in ("{incl}", "{exe}", "{driver}", "{build}/CBLTLIB.o", "{tests}", "{sources}"):
+            self.assertIn(field, rest)
 
     def test_profiles_of_other_compilers_keep_the_default_exec_sql(self):
         profiles = config.builtin_profiles()

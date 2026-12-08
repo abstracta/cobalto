@@ -26,7 +26,7 @@ The extension has its own: `npm run lint` and `npm test` in [`vscode-cobalto/`](
 
 Two test cases of the example project fail by design: one shows what a failure looks like in the report and the other finds a defect seeded in a program. `cobalto test` therefore ends with exit code 1 in `examples/`, the same code a real regression would give.
 
-`tests/examples/selftest.py` is what a build runs instead. It runs the examples in a temporary copy and compares the outcome with `expected.json`: the exit code, the totals, every test case that does not pass with its status, and the coverage totals, for each profile. It ends with 0 when the examples behave as recorded, failures included.
+`tests/examples/selftest.py` is what a build runs instead. It runs the examples in a temporary copy and compares the outcome with `expected.json`: the exit code, the totals, every test case that does not pass with its status, and the coverage totals, for each profile. It ends with 0 when the examples behave as recorded, failures included. A profile that needs an option of `cobc` that the installed GnuCOBOL lacks is skipped, with a `SKIP` line and a count in the summary: `gnucobol-ibm-ebcdic` needs GnuCOBOL 3.2, so CI checks it only on the macOS leg, which runs on release tags.
 
 When the examples change on purpose, record the new outcome and read the diff before committing it:
 
