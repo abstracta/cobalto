@@ -286,8 +286,10 @@ def classify_cases(suite, prog, entry):
     WORKING-STORAGE outside a MOCK. BEFORE-EACH and AFTER-EACH do not count.
     Sets on each case c.kind and c.reasons: up to four
     {"construct", "line"} that make it internal."""
-    ws = {it.name.upper() for it in prog.data_items if it.section == "WORKING-STORAGE"}
-    ws -= {it.name.upper() for it in prog.data_items if it.section != "WORKING-STORAGE"}
+    # an item with no name (an implicit FILLER) cannot be named by a case
+    named = [it for it in prog.data_items if it.name]
+    ws = {it.name.upper() for it in named if it.section == "WORKING-STORAGE"}
+    ws -= {it.name.upper() for it in named if it.section != "WORKING-STORAGE"}
     paras = {pg.name for pg in prog.paragraphs}
     for c in suite.cases:
         reasons = []
