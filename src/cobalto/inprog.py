@@ -1508,6 +1508,7 @@ class Generator:
         p, w, s = self.p, self.w, self.s
         T = p.tokens
         self.check_program()
+        self.check_any_length()
         self.collect()
         self.entry = self.entry_name()
         classify_cases(s, p, self.entry)
@@ -1612,6 +1613,30 @@ class Generator:
             raise InProgramError("E406", program=p.path, detail="has no PROGRAM-ID")
         if p.nested:
             raise InProgramError("E406", program=p.path, detail="has more than one program (nested or several per file)")
+
+    def check_any_length(self):
+        """A LINKAGE item with ANY LENGTH or ANY NUMERIC takes its size from
+        the argument of each CALL that reaches the program. The copy is
+        not called with the arguments of the test case, and its LINKAGE
+        items are in WORKING-STORAGE, where the compiler does not accept
+        the clause: no copy would behave as the program does (CBLT-E406).
+        An external suite calls the original, and there the size is the
+        one of the argument."""
+        p = self.p
+        T = p.tokens
+        for item in p.data_items:
+            if item.section != "LINKAGE":
+                continue
+            j = item.tok
+            while j + 1 < len(T) and T[j].text != ".":
+                if p.up(j) == "ANY" and p.up(j + 1) in ("LENGTH", "NUMERIC"):
+                    f, n = self.origin(T[j].line)
+                    raise InProgramError("E406", program=p.path, detail=(
+                        f"the LINKAGE item {item.name or 'with no name'} ({os.path.basename(f)}:{n}) is ANY "
+                        f"{p.up(j + 1)}: it takes its size from the argument of each CALL, and the in-program "
+                        f"copy is not called with the arguments of a test case. Test the program with an "
+                        f"external suite (no PROGRAM), which calls it with CALL"))
+                j += 1
 
     def generate_coverage_copy(self):
         """External mode of portable coverage: the program as is (PROGRAM-ID
