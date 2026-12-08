@@ -1681,6 +1681,54 @@ class CopyTest(TempDirTestCase):
         self.assertEqual(cobparse.without_comment("DISPLAY '*>' \"*>\" *> said"), "DISPLAY '*>' \"*>\" ")
         self.assertEqual(cobparse.without_comment("MOVE 1 TO WS-A"), "MOVE 1 TO WS-A")
 
+    PARTS = """
+            05  ACC                   PIC X.
+            05  ACC-NAME              PIC X(7) VALUE 'ACC-LIT'.
+            05  OLD-ACC               PIC X.
+            05  XACC                  PIC X.
+    """
+
+    def test_replacing_leading_replaces_the_start_of_each_word(self):
+        self.write("ITEMS.cpy", fixed(self.PARTS))
+        prog, _ = self.parse(self.program_with("    COPY ITEMS REPLACING LEADING ==ACC== BY ==NEW==."))
+        self.assertEqual(self.item_names(prog), ["WS-ITEM", "NEW", "NEW-NAME", "OLD-ACC", "XACC", "WS-LAST"])
+
+    def test_replacing_trailing_replaces_the_end_of_each_word(self):
+        self.write("ITEMS.cpy", fixed(self.PARTS))
+        prog, _ = self.parse(self.program_with("    COPY ITEMS REPLACING TRAILING ==ACC== BY ==NEW==."))
+        self.assertEqual(self.item_names(prog), ["WS-ITEM", "NEW", "ACC-NAME", "OLD-NEW", "XNEW", "WS-LAST"])
+
+    def test_replacing_leading_leaves_a_literal_as_it_is(self):
+        self.write("ITEMS.cpy", fixed(self.PARTS))
+        prog, _ = self.parse(self.program_with("    COPY ITEMS REPLACING LEADING ==ACC== BY ==NEW==."))
+        self.assertTrue(any(ln.code.split()[-2:] == ["VALUE", "'ACC-LIT'."] for ln in prog.lines))
+
+    def test_replacing_leading_ignores_case(self):
+        self.write("ITEMS.cpy", fixed(self.PARTS))
+        prog, _ = self.parse(self.program_with("    COPY ITEMS REPLACING leading ==acc-== BY ==New-==."))
+        self.assertEqual(self.item_names(prog), ["WS-ITEM", "ACC", "NEW-NAME", "OLD-ACC", "XACC", "WS-LAST"])
+
+    def test_leading_trailing_and_whole_pairs_in_one_replacing(self):
+        self.write("ITEMS.cpy", fixed(self.PARTS))
+        prog, _ = self.parse(self.program_with(
+            "    COPY ITEMS REPLACING LEADING ==ACC-== BY ==NEW-==\n"
+            "        TRAILING ==-ACC== BY ==-END==\n        XACC BY WHOLE."))
+        self.assertEqual(self.item_names(prog), ["WS-ITEM", "ACC", "NEW-NAME", "OLD-END", "WHOLE", "WS-LAST"])
+
+    def test_same_copybook_as_written_and_with_replacing_leading(self):
+        self.write("ITEMS.cpy", fixed("""
+            05  ACC-CODE              PIC X(4).
+        """))
+        prog, _ = self.parse(self.program_with(
+            "    COPY ITEMS.\n    COPY ITEMS REPLACING LEADING ==ACC== BY ==SAVED-ACC==."))
+        self.assertEqual(self.item_names(prog), ["WS-ITEM", "ACC-CODE", "SAVED-ACC-CODE", "WS-LAST"])
+
+    def test_parse_copy_clause_gives_the_part_of_each_pair(self):
+        name, reps = cobparse.parse_copy_clause(
+            "COPY ITEMS REPLACING LEADING ==A-== BY ==B-== TRAILING ==-X== BY ==-Y== OLD BY NEW.")
+        self.assertEqual(name, "ITEMS")
+        self.assertEqual(reps, [("A-", "B-", "LEADING"), ("-X", "-Y", "TRAILING"), ("OLD", "NEW", "")])
+
     def test_text_before_copy_on_the_same_line_is_kept(self):
         self.write("ITEMS.cpy", fixed("""
             05  ITEM-CODE             PIC X(4).

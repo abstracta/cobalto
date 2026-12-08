@@ -348,8 +348,10 @@ def find_copybook(name, dirs):
 
 
 def parse_copy_clause(text):
-    """'COPY X OF LIB REPLACING ==A== BY ==B== Y BY Z.' ->
-    (name, [(a, b), ...])."""
+    """'COPY X OF LIB REPLACING ==A== BY ==B== LEADING ==Y== BY ==Z==.' ->
+    (name, [(a, b, part), ...]); part is "LEADING" or "TRAILING" when the
+    pair replaces the start or the end of a word, and "" when it replaces
+    the whole text."""
     body = text.strip()
     if body.endswith("."):
         body = body[:-1]
@@ -362,11 +364,30 @@ def parse_copy_clause(text):
     rm = re.search(r"\bREPLACING\b", rest, re.I)
     if rm:
         rest = rest[rm.end():]
-        pat = re.compile(r"\s*(==.*?==|'[^']*'|\"[^\"]*\"|\S+)\s+BY\s+(==.*?==|'[^']*'|\"[^\"]*\"|\S+)", re.I | re.S)
-        for a, b in pat.findall(rest):
+        pat = re.compile(r"\s*(?:(LEADING|TRAILING)\s+)?(==.*?==|'[^']*'|\"[^\"]*\"|\S+)"
+                         r"\s+BY\s+(==.*?==|'[^']*'|\"[^\"]*\"|\S+)", re.I | re.S)
+        for part, a, b in pat.findall(rest):
             strip = lambda x: x[2:-2] if x.startswith("==") else x
-            reps.append((strip(a).strip(), strip(b).strip()))
+            reps.append((strip(a).strip(), strip(b).strip(), part.upper()))
     return name, reps
+
+
+_LITERAL = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*\"""")
+
+
+def replace_part(text, a, b, part):
+    """text with a replaced by b at the start (LEADING) or at the end
+    (TRAILING) of each word that starts or ends with it. A literal is one
+    word of the text, never a word that starts with a: it is left as it is."""
+    a = re.escape(a)
+    pat = r"(?<![A-Za-z0-9-])" + a if part == "LEADING" else a + r"(?![A-Za-z0-9-])"
+    out, last = [], 0
+    for m in _LITERAL.finditer(text):
+        out.append(re.sub(pat, lambda _: b, text[last:m.start()], flags=re.I))
+        out.append(m.group(0))
+        last = m.end()
+    out.append(re.sub(pat, lambda _: b, text[last:], flags=re.I))
+    return "".join(out)
 
 
 def apply_replacing(lines, reps):
@@ -374,8 +395,10 @@ def apply_replacing(lines, reps):
         return lines
     out = []
     for text in lines:
-        for a, b in reps:
-            if re.match(r"^[A-Za-z0-9-]+$", a):
+        for a, b, part in reps:
+            if part:
+                text = replace_part(text, a, b, part)
+            elif re.match(r"^[A-Za-z0-9-]+$", a):
                 text = re.sub(r"(?<![A-Za-z0-9-])" + re.escape(a) + r"(?![A-Za-z0-9-])", b, text, flags=re.I)
             else:
                 text = text.replace(a, b)
