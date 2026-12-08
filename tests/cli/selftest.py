@@ -401,6 +401,60 @@ def ok_free(p):
     p.write("tests/FREEPRG.cblt", SUITE_FREE)
 
 
+# A comment after *> on the lines of a COPY statement: after the name with
+# the REPLACING on the next lines, after the period that closes a REPLACING,
+# and a REPLACING that is itself inside the comment.
+COPY_COMMENT_PROGRAM = """\
+       >>SOURCE FORMAT IS FREE
+*> Synthetic program in free format: comments on COPY statements.
+IDENTIFICATION DIVISION.
+PROGRAM-ID. COPYCMT.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "CUSTREC.cpy"            *> the record of the customer
+         REPLACING CUST-RECORD BY WS-CUST
+                   CUST-ID     BY WS-ID.
+COPY "ORDLINE.cpy" REPLACING ORDER-LINE BY ORDER-LINES. *> avoids a duplicate
+COPY "TAXREC.cpy".  *>   REPLACING TAX-CODE BY WS-TAX-CODE.
+LINKAGE SECTION.
+01  LK-ID                     PIC 9(4).
+PROCEDURE DIVISION USING LK-ID.
+MAIN-PARA.
+    MOVE LK-ID TO WS-ID
+    MOVE 3 TO LINE-QTY (1)
+    MOVE "VAT" TO TAX-CODE
+    GOBACK.
+"""
+
+SUITE_COPY_COMMENT = """\
+       TESTSUITE TSTCOPYCMT 'Comments on COPY statements'
+       PROGRAM COPYCMT
+
+       TESTCASE 'each copybook is expanded as written'
+           MOVE 7 TO LK-ID
+           RUN USING LK-ID
+           EXPECT WS-ID TO BE NUMERIC 7
+           EXPECT LINE-QTY(1) TO BE NUMERIC 3
+           EXPECT TAX-CODE TO BE 'VAT'
+"""
+
+
+@scenario("COPY-COMMENT", "a comment after *> on a COPY statement is not part of it: the program parses "
+          "whole, the period closes the REPLACING and a REPLACING in the comment is not applied",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 1  Asserts: 3  Failures: 0  Skipped: 0  Errors: 0", "src/COPYCMT.cbl  (COPYCMT)"),
+          absent=("CBLT-E",))
+def copy_comment(p):
+    p.write("src/COPYCMT.cbl", COPY_COMMENT_PROGRAM)
+    p.write("src/CUSTREC.cpy", " 01  CUST-RECORD.\n     03  CUST-ID         PIC 9(4).\n"
+                               "     03  CUST-NAME       PIC X(20).\n")
+    p.write("src/ORDLINE.cpy", " 01  ORDER-BODY.\n     03  ORDER-LINE                    OCCURS 4.\n"
+                               "         05  LINE-QTY    PIC 9(3).\n")
+    p.write("src/TAXREC.cpy", " 01  TAX-RECORD.\n     03  TAX-CODE        PIC X(3).\n"
+                              "     03  TAX-RATE        PIC 99V99.\n")
+    p.write("tests/COPYCMT.cblt", SUITE_COPY_COMMENT)
+
+
 # Literals joined with & (COBOL 2002) in every statement the in-program copy
 # rebuilds instead of copying it line by line: a mocked CALL (its arguments
 # and both phrases), the file statements under MOCK FILE (the AT END phrases
