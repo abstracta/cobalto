@@ -1182,6 +1182,12 @@ class Program:
                 if u == "NEXT" and self.up(j + 1) == "SENTENCE":
                     j += 2
                     continue
+                if u == "EXIT" and self.up(j - 1) == "UNTIL":
+                    # PERFORM UNTIL EXIT (GnuCOBOL): EXIT is the condition of
+                    # the loop, not a statement, and never the start of an
+                    # EXIT PERFORM with the PERFORM that follows it
+                    j += 1
+                    continue
                 if u in VERBS:
                     j = self._parse_stmt(j, depth + 1)
                     continue
@@ -1189,6 +1195,9 @@ class Program:
             return self._record(st, j)
         while j < n:
             u = self.up(j)
+            if u == "EXIT" and self.up(j - 1) == "UNTIL":
+                j += 1
+                continue
             if u == "." or u in VERBS or u in TERMINATORS or u in ("ELSE", "WHEN"):
                 break
             if self.phrase_at(j):
