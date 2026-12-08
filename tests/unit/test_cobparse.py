@@ -1098,6 +1098,42 @@ class StatementTest(TempDirTestCase):
                                     "PERFORM FOREVER 3 TIMES", "PERFORM FOREVER UNTIL WS-A > 5"])
         self.assertFalse(any(st.needs_terminator() for st in prog.statements if st.verb == "PERFORM"))
 
+    def test_exit_after_until_is_the_condition_of_the_loop(self):
+        prog, src = self.parse_body("""
+            MAIN-PARA.
+                PERFORM UNTIL EXIT
+                    PERFORM OTHER-PARA
+                    IF WS-A > 3
+                        EXIT PERFORM
+                    END-IF
+                END-PERFORM
+                PERFORM WITH TEST AFTER UNTIL EXIT
+                    PERFORM OTHER-PARA
+                    EXIT PERFORM
+                END-PERFORM
+                GOBACK.
+            OTHER-PARA.
+                ADD 1 TO WS-A.
+        """)
+        first, second = [st for st in prog.statements if st.verb == "PERFORM" and st.depth == -1][:2]
+        self.assertTrue(first.terminated and second.terminated)
+        self.assertEqual([text_of(prog, st) for st in prog.statements_in(first.start + 1, first.end)
+                          if st.verb in ("PERFORM", "EXIT")], ["PERFORM OTHER-PARA", "EXIT PERFORM"])
+        self.assertEqual([text_of(prog, st) for st in prog.statements_in(second.start + 1, second.end)],
+                         ["PERFORM OTHER-PARA", "EXIT PERFORM"])
+
+    def test_out_of_line_perform_until_exit_keeps_exit(self):
+        prog, _ = self.parse_body("""
+            MAIN-PARA.
+                PERFORM OTHER-PARA UNTIL EXIT
+                PERFORM OTHER-PARA
+                GOBACK.
+            OTHER-PARA.
+                ADD 1 TO WS-A.
+        """)
+        self.assertEqual([text_of(prog, st) for st in prog.statements if st.verb in ("PERFORM", "EXIT")],
+                         ["PERFORM OTHER-PARA UNTIL EXIT", "PERFORM OTHER-PARA"])
+
     def test_out_of_line_perform_is_a_single_statement(self):
         prog, _ = self.parse_body("""
             MAIN-PARA.

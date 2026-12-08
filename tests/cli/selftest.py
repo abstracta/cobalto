@@ -600,6 +600,59 @@ def perform_forever(p):
     p.write("tests/FOREVER1.cblt", SUITE_FOREVER)
 
 
+# PERFORM UNTIL EXIT with a PERFORM as the first statement of the loop: EXIT
+# is the condition, not the start of an EXIT PERFORM.
+UNTIL_EXIT_PROGRAM = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. UNTILEX.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-COUNT                  PIC 9(3).
+       LINKAGE SECTION.
+       01  LK-LIMIT                  PIC 9(3).
+       01  LK-COUNT                  PIC 9(3).
+       PROCEDURE DIVISION USING LK-LIMIT LK-COUNT.
+       MAIN-PARA.
+           MOVE ZERO TO WS-COUNT
+           PERFORM UNTIL EXIT
+               PERFORM COUNT-ONE
+               IF WS-COUNT NOT < LK-LIMIT
+                   EXIT PERFORM
+               END-IF
+           END-PERFORM
+           MOVE WS-COUNT TO LK-COUNT
+           GOBACK.
+       COUNT-ONE.
+           ADD 1 TO WS-COUNT.
+"""
+
+SUITE_UNTIL_EXIT = """\
+       TESTSUITE TSTUNTILEX 'PERFORM UNTIL EXIT'
+       PROGRAM UNTILEX
+
+       WORKING-STORAGE SECTION.
+       01  T-LIMIT                   PIC 9(3).
+       01  T-COUNT                   PIC 9(3).
+
+       TESTCASE 'the loop counts up to the limit'
+           MOVE 3 TO T-LIMIT
+           RUN USING T-LIMIT T-COUNT
+           EXPECT T-COUNT TO BE NUMERIC 3
+           VERIFY PARAGRAPH COUNT-ONE HAPPENED 3 TIMES
+"""
+
+
+@scenario("UNTIL-EXIT", "PERFORM UNTIL EXIT followed by a PERFORM: EXIT is the condition of the loop, "
+          "the instrumented copy compiles and the performed paragraph is counted",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 1  Asserts: 2  Failures: 0  Skipped: 0  Errors: 0", "src/UNTILEX.cbl  (UNTILEX)",
+                  "statements 8/8"),
+          absent=("CBLT-E",))
+def until_exit(p):
+    p.write("src/UNTILEX.cbl", UNTIL_EXIT_PROGRAM)
+    p.write("tests/UNTILEX.cblt", SUITE_UNTIL_EXIT)
+
+
 # CALL STATIC "NAME" (GnuCOBOL): the name comes after STATIC. The routine is
 # linked into the executable, so the project has a program with that name.
 STATIC_CALLER = """\
