@@ -6,7 +6,7 @@ import re
 from . import coverage as covmod
 from . import inprog
 from .cobolgen import open_source
-from .cobparse import Line, classify, detect_format, fixed_columns, has_exec_sql, tokenize, unknown_indicators
+from .cobparse import Line, classify, detect_format, fixed_columns, has_exec_sql, static_links, tokenize, unknown_indicators
 from .config import EXEC_SQL_MODES, copy_dirs_of
 from .driver import driver_source
 from .dsl import QUOTED, DslError, gen_suite, mentions_return_code, parse_dsl
@@ -251,6 +251,36 @@ def leave_out_callers(gen, externals, left):
     gen.suites = keep
 
 
+def warn_static_calls(sources, legacy, programs):
+    """Reports with CBLT-W315, before anything is compiled, each routine
+    that a CALL STATIC names and no source of the build defines: the link
+    resolves that call, so the build would fail with CBLT-E202 and the
+    words of the linker, which do not say where the call is. One warning
+    per routine, at its first CALL, with the number of the others. sources:
+    the sources the build compiles; legacy: the tests written in COBOL;
+    programs: the programs under test of the in-program suites, whose copy
+    keeps the CALL even when a MOCK CALL answers it."""
+    provided, sites, seen = set(), {}, set()
+    for src in legacy:
+        provided |= program_names(src)
+    for path in list(sources) + list(programs):
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        names, calls = static_links(path)
+        if path in sources:
+            provided |= names | program_names(path)
+        for line, literal, name in calls:
+            sites.setdefault(name, []).append((f"{path}:{line}", literal))
+    for name in sorted(sites):
+        if name in provided:
+            continue
+        (where, literal), more = sites[name][0], len(sites[name]) - 1
+        warn("W315", call=f"CALL STATIC {literal}", where=where,
+             more=f" (and {more} more to the same routine)" if more else "")
+
+
 def instrument_sources(cfg, sources, gen):
     """Instrumented copy of each program under test in build/cov/. If a
     source cannot be instrumented (several programs in one file, a missing
@@ -343,6 +373,7 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
             # runs none, and the run reports each of them as an error
             leave_out_callers(gen, externals, left)
     check_unknown_indicators(programs, gen.sources, cfg, exec_sql)
+    warn_static_calls(gen.sources, gen.legacy_files, programs)
     if coverage:
         gen.sources = instrument_sources(cfg, gen.sources, gen)
     gen.driver = os.path.join(build, "CBLTDRV.cbl")

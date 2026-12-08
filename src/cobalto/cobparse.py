@@ -445,6 +445,40 @@ def has_exec_sql(path):
     return re.search(r"(?<![A-Za-z0-9-])EXEC\s+SQL" + _NAME_END, text, re.I) is not None
 
 
+def static_links(path):
+    """What a source file asks of the link and what it gives to it, read
+    from its own code (not its comments, not its copybooks) without parsing
+    the program: (names, calls). names are the names it defines, in
+    uppercase: each PROGRAM-ID and each ENTRY literal. calls are its CALL
+    STATIC statements with a literal name, [(line, literal as written, name
+    in uppercase)]: GnuCOBOL resolves those when it links, not when the
+    CALL runs. A CALL STDCALL changes the calling convention only, and is
+    not here."""
+    with open(path, encoding="utf-8", errors="surrogateescape") as fh:
+        raw = fh.read().splitlines()
+    fmt = detect_format(raw)
+    lines = []
+    for n, r in enumerate(raw, 1):
+        kind, code, col = classify(r, fmt)
+        lines.append(Line(r, n, None, kind, code, col))
+    toks = tokenize(lines, fmt)
+    names, calls = set(), []
+    for i, t in enumerate(toks):
+        if t.kind != "word":
+            continue
+        rest = toks[i + 1:i + 3]
+        if t.up == "PROGRAM-ID":
+            rest = [x for x in rest if x.text != "."][:1]
+            if rest:
+                names.add(rest[0].text.strip("'\"").upper())
+        elif t.up == "ENTRY" and rest and rest[0].kind == "lit":
+            names.add(rest[0].text[1:-1].upper())
+        elif (t.up == "CALL" and len(rest) == 2 and rest[0].kind == "word" and rest[0].up == "STATIC"
+              and rest[1].kind == "lit" and rest[1].text[:1] in "'\""):
+            calls.append((t.line, rest[1].text, rest[1].text[1:-1].upper()))
+    return names, calls
+
+
 def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None, sql_stub=False, _in_proc=False, unknown=None):
     """Read a source file, expand COPY and return (format, [Line]).
 

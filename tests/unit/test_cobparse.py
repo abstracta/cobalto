@@ -2230,6 +2230,41 @@ class SqlWithoutPrecompilerTest(TempDirTestCase):
             self.assertFalse(cobparse.sql_is_declaration(text), text)
 
 
+class StaticLinksTest(TempDirTestCase):
+    def links(self, procedure, program_id="SAMPLE"):
+        path, _ = self.write_cobol(support.program_text(procedure, program_id=program_id))
+        return cobparse.static_links(path)
+
+    def test_call_static_with_a_literal(self):
+        names, calls = self.links("MAIN-PARA.\n    CALL STATIC \"extround\" USING WS-A\n    GOBACK.")
+        self.assertEqual(names, {"SAMPLE"})
+        self.assertEqual([(lit, name) for _, lit, name in calls], [('"extround"', "EXTROUND")])
+        self.assertEqual(calls[0][0], 12)
+
+    def test_other_calls_are_not_resolved_by_the_link(self):
+        _, calls = self.links("MAIN-PARA.\n    CALL \"PLAIN\"\n    CALL STDCALL \"WINAPI\"\n"
+                              "    CALL STATIC WS-NAME\n    GOBACK.")
+        self.assertEqual(calls, [])
+
+    def test_comments_and_literals_are_not_code(self):
+        _, calls = self.links("MAIN-PARA.\n*   CALL STATIC \"OLD\"\n"
+                              "    DISPLAY \"CALL STATIC 'TEXT'\"   *> CALL STATIC \"NOTE\"\n    GOBACK.")
+        self.assertEqual(calls, [])
+
+    def test_names_are_the_program_ids_and_the_entries(self):
+        names, _ = self.links("MAIN-PARA.\n    GOBACK.\n    ENTRY \"second\" USING WS-A.\n    GOBACK.",
+                              program_id="First")
+        self.assertEqual(names, {"FIRST", "SECOND"})
+
+    def test_free_format(self):
+        path = self.write("FREE.cbl", "       >>SOURCE FORMAT IS FREE\nidentification division.\n"
+                          "program-id. freeprog.\nprocedure division.\n"
+                          "    call static 'ROUND2'  *> call static 'NOTE'\n    goback.\n")
+        names, calls = cobparse.static_links(path)
+        self.assertEqual(names, {"FREEPROG"})
+        self.assertEqual(calls, [(5, "'ROUND2'", "ROUND2")])
+
+
 class HasExecSqlTest(TempDirTestCase):
     def has(self, procedure):
         path, _ = self.write_cobol(support.program_text(procedure))

@@ -710,7 +710,7 @@ SUITE_STATIC = """\
           "with no mock the routine of the project runs",
           args=("test", "--coverage"), rc=0,
           expect=("Cases: 2  Asserts: 3  Failures: 0  Skipped: 0  Errors: 0", "src/STATCALL.cbl  (STATCALL)"),
-          absent=("CBLT-E",))
+          absent=("CBLT-E", "CBLT-W315"))
 def call_static(p):
     p.write("src/STATCALL.cbl", STATIC_CALLER)
     p.write("src/EXTROUND.cbl", STATIC_CALLED)
@@ -2963,6 +2963,16 @@ def e200_mock_stop(p):
            RUN
 """)
 
+
+
+@scenario("W315", "a CALL STATIC to a routine that no source of the build defines is reported before the "
+          "build, which the link then fails", rc=2,
+          expect=("CBLT-W315", 'src/STATCALL.cbl:11 has CALL STATIC "EXTROUND", and no source in the build',
+                  "CBLT-E202"),
+          absent=("more to the same routine",))
+def w315(p):
+    p.write("src/STATCALL.cbl", STATIC_CALLER)
+    p.write("tests/STATCALL.cblt", SUITE_STATIC)
 
 
 @scenario("W314", "MOCK CALL ... WHEN answers each activity of a dispatcher, from BEFORE-EACH or the test case; an "
