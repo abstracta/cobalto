@@ -17,6 +17,8 @@ saved in build/ai/<PROGRAM>.round<n>.prompt.txt so it can be audited, and
 Backends:
 - "api": Anthropic's Messages API over HTTP (urllib), with the key in the
   ANTHROPIC_API_KEY environment variable, which is never printed or stored.
+  ANTHROPIC_BASE_URL, also from the environment, points it at a gateway
+  that serves the same API (api_endpoint).
 - "command": a command that receives the prompt on stdin and returns text
   on stdout; by default the Claude Code CLI (`claude -p`), which uses the
   user's session. It works for any other provider that has a CLI.
@@ -28,12 +30,14 @@ import shlex
 import shutil
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .cobolgen import cut, width
 from .messages import CobaltoError
 
 API_URL = "https://api.anthropic.com/v1/messages"
+BASE_URL_VAR = "ANTHROPIC_BASE_URL"
 API_VERSION = "2026-10-21"
 API_BETA = "server-side-fallback-2026-07-01"
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -243,7 +247,37 @@ def pick_backend(ai):
     return b
 
 
+def api_endpoint():
+    """(URL, source) of the Messages API that the api backend sends its
+    requests to. ANTHROPIC_BASE_URL, which Anthropic's SDKs and Claude Code
+    read too, points it at a gateway that serves the same API, such as one
+    inside the organization's network; unset or empty, it is Anthropic's.
+    As in the SDKs, the variable is the base and /v1/messages goes after it.
+    It is read from the environment and never from cblt.json: the request
+    carries the key, and a cblt.json comes with the repository. A value with
+    a user, a password, a query or a fragment is refused, so that the URL can
+    be shown on the console without showing a secret; and its value is never
+    shown in an error, for the same reason."""
+    base = os.environ.get(BASE_URL_VAR, "").strip()
+    if not base:
+        return API_URL, "default"
+    u = urllib.parse.urlsplit(base)
+    try:
+        u.port
+    except ValueError:
+        raise SuggestError("E601", backend="api", detail=f"{BASE_URL_VAR} has a port that is not a number")
+    if u.scheme.lower() not in ("http", "https") or not u.hostname:
+        raise SuggestError("E601", backend="api", detail=f"{BASE_URL_VAR} is not an http:// or https:// URL "
+                                                         f"with a host, such as https://gateway.example")
+    if u.username is not None or u.password is not None or u.query or u.fragment:
+        raise SuggestError("E601", backend="api", detail=f"{BASE_URL_VAR} has a user, a password, a query or a "
+                                                         f"fragment: give only the scheme, the host, the port and "
+                                                         f"the path, and the key in ANTHROPIC_API_KEY")
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path.rstrip("/") + "/v1/messages", "", "")), BASE_URL_VAR
+
+
 def call_api(ai, system, prompt, verbose):
+    url, _ = api_endpoint()
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         raise SuggestError("E600", detail="api backend without ANTHROPIC_API_KEY in the environment")
@@ -253,12 +287,12 @@ def call_api(ai, system, prompt, verbose):
             "messages": [{"role": "user", "content": prompt}],
             "output_config": {"effort": ai.get("effort", "high")},
             "fallbacks": "default"}
-    req = urllib.request.Request(API_URL, data=json.dumps(body).encode("utf-8"), method="POST",
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
                                  headers={"content-type": "application/json", "x-api-key": key,
                                           "anthropic-version": API_VERSION, "anthropic-beta": API_BETA})
     try:
         with urllib.request.urlopen(req, timeout=int(ai.get("timeout", 600))) as r:
-            resp = json.loads(r.read().decode("utf-8"))
+            raw = r.read()
     except urllib.error.HTTPError as e:
         try:
             err = json.loads(e.read().decode("utf-8")).get("error", {})
@@ -268,6 +302,16 @@ def call_api(ai, system, prompt, verbose):
         raise SuggestError("E601", backend="api", detail=detail)
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise SuggestError("E601", backend="api", detail=str(e))
+    # a gateway or a proxy can answer 200 with something else, such as a
+    # sign-in page: that is a failure of the backend, not an answer of the
+    # model without a suite (E602)
+    try:
+        resp = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise SuggestError("E601", backend="api", detail=f"the answer of {url} is not JSON")
+    if not isinstance(resp, dict) or not isinstance(resp.get("content"), list):
+        raise SuggestError("E601", backend="api",
+                           detail=f"the answer of {url} is not a response of the Messages API (no content)")
     if resp.get("stop_reason") == "refusal":
         sd = resp.get("stop_details") or {}
         raise SuggestError("E601", backend="api",

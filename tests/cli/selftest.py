@@ -3671,6 +3671,25 @@ def e601(p):
     base_project(p)
 
 
+# Nothing listens on port 9 of this machine: a request that left by mistake
+# would fail there, and no other host is named (#84)
+@scenario("SUGGEST-GATEWAY", "suggest --dry-run with ANTHROPIC_BASE_URL: the console names the endpoint "
+                             "of the api backend, and nothing is sent",
+          args=("suggest", "--program", "CALC", "--backend", "api", "--dry-run"), rc=0,
+          expect=("api endpoint: http://127.0.0.1:9/llm/v1/messages (ANTHROPIC_BASE_URL)", "nothing was sent"),
+          env={"ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": "http://127.0.0.1:9/llm/"})
+def suggest_gateway(p):
+    base_project(p)
+
+
+@scenario("E601-BASE-URL", "suggest with an ANTHROPIC_BASE_URL that is not an http URL: E601 before anything is sent",
+          args=("suggest", "--program", "CALC", "--backend", "api", "--dry-run"), rc=2,
+          expect=("CBLT-E601", "ANTHROPIC_BASE_URL is not an http:// or https:// URL"),
+          absent=("round 1",), env={"ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": "gateway.example:8080"})
+def e601_base_url(p):
+    base_project(p)
+
+
 @scenario("E602", "suggest with an answer that contains no suite", rc=2,
           expect=("CBLT-E602", "response.txt"), env=NO_KEY)
 def e602(p):

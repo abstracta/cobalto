@@ -295,11 +295,19 @@ def cmd_suggest(a):
     out_path = a.out or os.path.join(os.path.dirname(expand(cfg["tests"])[0]) if expand(cfg["tests"]) else "tests",
                                      f"{prog_name}.ai.cblt")
     backend = None if a.dry_run else sugg.pick_backend(ai)
+    # where the requests of the api backend go, on the console before any is
+    # sent; with --dry-run, when a run would use that backend
+    chosen = ai.get("backend", "auto")
+    api = backend == "api" if backend else (
+        chosen == "api" or (chosen == "auto" and bool(os.environ.get("ANTHROPIC_API_KEY"))))
+    endpoint = sugg.api_endpoint() if api else None
     print(f"Cobalto {VERSION}  suggest: {path} ({prog_name}, {mode} mode"
           + (f", {focus} cases" if focus != "auto" else "") + ")"
           + (f"  backend {backend}" if backend else "  (--dry-run)")
           + (f"  existing suite: yes" if existing else "")
           + ("  expected values taken from the program" if fill else ""))
+    if endpoint:
+        print(f"  api endpoint: {endpoint[0]} ({endpoint[1]})")
 
     # temporary configuration to run only the round
     run_cfg = dict(cfg)
