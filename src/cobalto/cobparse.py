@@ -1269,7 +1269,7 @@ def summary(prog):
     if prog.files:
         L.append("files: " + ", ".join(f"{f} (status {v['status']}, rec {','.join(v['records'])})" for f, v in prog.files.items()))
     ws = [d for d in prog.data_items if d.section in ("WORKING-STORAGE", "LINKAGE")]
-    L.append("WS/LINKAGE items: " + ", ".join(f"{d.level} {d.name}" for d in ws[:60]) + (" ..." if len(ws) > 60 else ""))
+    L.append("WS/LINKAGE items: " + ", ".join(f"{d.level} {d.name or 'FILLER'}" for d in ws[:60]) + (" ..." if len(ws) > 60 else ""))
     if prog.procedure_tok is not None:
         L.append("PROCEDURE DIVISION USING: " + " ".join(prog.tokens[i].text for i in prog.procedure_using))
     for p in prog.paragraphs:

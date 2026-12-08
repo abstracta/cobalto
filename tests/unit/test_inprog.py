@@ -1392,5 +1392,52 @@ class UnknownIndicatorTest(TempDirTestCase):
                 self.assertFalse([line for line in w.lines if line[6:7] == "X"])
 
 
+UNNAMED_ITEM_PROGRAM = program_text("""
+    MAIN-PARA.
+        MOVE LK-CODE TO WS-CODE
+        GOBACK.
+""", data="""
+    01  WS-LINE.
+        05  WS-CODE               PIC X(4).
+        05                        PIC X(2) VALUE SPACES.
+        05  WS-TEXT               PIC X(10).
+    LINKAGE SECTION.
+    01  LK-CODE                   PIC X(4).
+""", program_id="NONAME", using="LK-CODE")
+
+
+class UnnamedItemTest(TempDirTestCase):
+    """A program with a data item with no name (an implicit FILLER) gets its
+    in-program copy, with and without coverage."""
+
+    def generate(self, check, coverage=False):
+        prog_path, _ = self.write_cobol(UNNAMED_ITEM_PROGRAM, "PROG.cbl")
+        self.suite = parse_dsl(self.write("SUITE.cblt", fixed(f"""
+            TESTSUITE TSTNONAME 'Item without a name'
+            PROGRAM PROG
+
+            TESTCASE 'one case'
+                MOVE 'AB12' TO LK-CODE
+                RUN USING LK-CODE
+                {check}
+        """)))
+        w, _ = inprog.generate(self.suite, prog_path, [], with_coverage=coverage)
+        return w.lines
+
+    def test_the_copy_keeps_the_item_as_written(self):
+        for cov in (False, True):
+            with self.subTest(coverage=cov):
+                lines = self.generate("EXPECT LK-CODE TO BE 'AB12'", coverage=cov)
+                self.assertEqual(len([ln for ln in lines if ln.split() == "05 PIC X(2) VALUE SPACES.".split()]), 1)
+
+    def test_a_case_on_the_parameters_is_an_interface_case(self):
+        self.generate("EXPECT LK-CODE TO BE 'AB12'")
+        self.assertEqual(self.suite.cases[0].kind, "interface")
+
+    def test_a_case_on_a_named_field_is_still_internal(self):
+        self.generate("EXPECT WS-CODE TO BE 'AB12'")
+        self.assertEqual(self.suite.cases[0].kind, "internal")
+
+
 if __name__ == "__main__":
     unittest.main()

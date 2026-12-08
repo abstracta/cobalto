@@ -78,8 +78,10 @@ class Plan:
         self.paragraphs = []        # [(name, line, end_line, is_section)]
         self.inserts = {}           # token idx -> [COBOL lines] (before the token)
         self.ends_with_exit = False
-        self.cond_names = {it.name.upper() for it in prog.data_items if str(it.level) == "88"}
-        self.data_names = {it.name.upper() for it in prog.data_items if str(it.level) != "88"}
+        # an item with no name (an implicit FILLER) is never an operand
+        named = [it for it in prog.data_items if it.name]
+        self.cond_names = {it.name.upper() for it in named if str(it.level) == "88"}
+        self.data_names = {it.name.upper() for it in named if str(it.level) != "88"}
         self._build()
         self._build_branches()
 
