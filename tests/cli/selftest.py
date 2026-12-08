@@ -401,6 +401,46 @@ def ok_free(p):
     p.write("tests/FREEPRG.cblt", SUITE_FREE)
 
 
+# A data item with no name is an implicit FILLER: valid COBOL 85, common in
+# record layouts and report lines.
+UNNAMED_PROGRAM = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. NONAME.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-LINE.
+           05  WS-CODE             PIC X(4).
+           05                      PIC X(2) VALUE SPACES.
+           05  WS-TEXT             PIC X(10).
+       LINKAGE SECTION.
+       01  LK-CODE                 PIC X(4).
+       PROCEDURE DIVISION USING LK-CODE.
+       MAIN-PARA.
+           MOVE LK-CODE TO WS-CODE
+           GOBACK.
+"""
+
+SUITE_UNNAMED = """\
+       TESTSUITE TSTNONAME 'A data item with no name'
+       PROGRAM NONAME
+
+       TESTCASE 'the code is copied to the line'
+           MOVE 'AB12' TO LK-CODE
+           RUN USING LK-CODE
+           EXPECT WS-CODE TO BE 'AB12'
+"""
+
+
+@scenario("UNNAMED", "in-program suite on a program with a data item with no name, with coverage",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 1  Asserts: 1  Failures: 0  Skipped: 0  Errors: 0",
+                  "PASS  the code is copied to the line", "src/NONAME.cbl  (NONAME)"),
+          absent=("Traceback",))
+def unnamed(p):
+    p.write("src/NONAME.cbl", UNNAMED_PROGRAM)
+    p.write("tests/NONAME.cblt", SUITE_UNNAMED)
+
+
 # Literals joined with & (COBOL 2002) in every statement the in-program copy
 # rebuilds instead of copying it line by line: a mocked CALL (its arguments
 # and both phrases), the file statements under MOCK FILE (the AT END phrases

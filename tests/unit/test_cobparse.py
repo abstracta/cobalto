@@ -2075,5 +2075,32 @@ class SourceNotUtf8Test(TempDirTestCase):
         self.assertEqual(names(self.prog.paragraphs), ["MAIN-PARA"])
 
 
+class UnnamedItemTest(TempDirTestCase):
+    """A data item with no name is an implicit FILLER."""
+
+    def setUp(self):
+        super().setUp()
+        self.prog, self.src = self.parse_body("""
+            MAIN-PARA.
+                GOBACK.
+        """, data="""
+            01  WS-LINE.
+                05  WS-CODE               PIC X(4).
+                05                        PIC X(2) VALUE SPACES.
+                05  WS-TEXT               PIC X(10).
+        """)
+
+    def test_the_item_is_kept_with_no_name(self):
+        items = [(d.level, d.name) for d in self.prog.data_items]
+        self.assertEqual(items, [(1, "WS-LINE"), (5, "WS-CODE"), (5, None), (5, "WS-TEXT")])
+
+    def test_the_summary_shows_it_as_filler(self):
+        self.assertIn("WS/LINKAGE items: 1 WS-LINE, 5 WS-CODE, 5 FILLER, 5 WS-TEXT", summary(self.prog))
+
+    def test_the_json_gives_it_a_null_name(self):
+        names = [d["name"] for d in describe(self.prog)["data_items"]]
+        self.assertEqual(names, ["WS-LINE", "WS-CODE", None, "WS-TEXT"])
+
+
 if __name__ == "__main__":
     unittest.main()
