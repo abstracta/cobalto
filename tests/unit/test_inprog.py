@@ -275,10 +275,26 @@ class StopLeavesTheCopyTest(TempDirTestCase):
     def test_a_call_that_finds_a_run_in_progress_goes_on_after_it(self):
         lines = self.generate(ABEND_PROGRAM, "RUN\nEXPECT WS-A TO BE NUMERIC 10")
         main = lines.index("CBLT-MAIN.")
-        self.assertEqual(lines[main + 1:main + 5],
-                         ["IF CBLT-RESUME NOT = ZERO", "GO TO CBLT-RESUME-AT", "END-IF", "MOVE 1 TO CBLT-CASE-NR."])
+        self.assertEqual(lines[main + 1:main + 4], ["IF CBLT-RESUME NOT = ZERO", "GO TO CBLT-RESUME-AT", "END-IF"])
         at = lines.index("CBLT-RESUME-AT.")
         self.assertEqual(lines[at + 1], "GO TO CBLT-R-1.")
+
+    def test_a_later_call_with_no_run_in_progress_ends_the_copy(self):
+        # a GOBACK the copy does not rewrite (in DECLARATIVES) returns with no
+        # RUN in progress: called again, the copy ends instead of running every
+        # case again forever, and the reader reports what did not run (#80)
+        lines = self.generate(ABEND_PROGRAM, "RUN\nEXPECT WS-A TO BE NUMERIC 10")
+        self.assertIn("05  CBLT-CASE-NR          PIC 9(3) VALUE ZERO.", lines)
+        main = lines.index("CBLT-MAIN.")
+        self.assertEqual(lines[main + 4:main + 8],
+                         ["IF CBLT-CASE-NR NOT = ZERO", "GO TO CBLT-DONE", "END-IF", "MOVE 1 TO CBLT-CASE-NR."])
+
+    def test_a_copy_called_once_has_no_guard_for_a_later_call(self):
+        lines = self.generate(ABEND_PROGRAM, "PERFORM 2000-RECORD")
+        self.assertIn("05  CBLT-CASE-NR          PIC 9(3).", lines)
+        self.assertNotIn("IF CBLT-CASE-NR NOT = ZERO", lines)
+        main = lines.index("CBLT-MAIN.")
+        self.assertEqual(lines[main + 1], "MOVE 1 TO CBLT-CASE-NR.")
 
     def test_several_runs_are_told_apart_by_number(self):
         lines = self.generate(ABEND_PROGRAM, "RUN\nMOVE 9 TO WS-A\nRUN", "RUN")

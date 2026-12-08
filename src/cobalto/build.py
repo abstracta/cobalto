@@ -309,6 +309,7 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
             raise CobaltoError("E200", file=f, line="?", detail=str(e))
         for c in s.cases:
             gen.case_kinds[(s.id, c.name)] = (c.kind, c.reasons)
+        gen.declared[s.id] = len(s.cases)
         out = os.path.join(build, f"{s.id}.cbl")
         with open_source(out, "w") as fh:
             fh.write(w.text())

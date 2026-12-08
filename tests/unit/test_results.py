@@ -308,6 +308,40 @@ class BuildRunTest(unittest.TestCase):
         self.assertFalse(run["suites"][0]["ended"])
         self.assertFalse(run["ok"])
 
+    # A DSL suite whose end record arrived with fewer test cases than it
+    # declares returned early, from the middle of a test case (#80).
+    def test_suite_that_reports_all_it_declares_is_complete(self):
+        run = self.run_model(declared={"TSTRATES": 3})
+        self.assertTrue(run["suites"][0]["ended"])
+        self.assertEqual((run["totals"]["errors"], run["warnings"]), (0, []))
+
+    def test_suite_that_reports_fewer_test_cases_than_it_declares_did_not_end(self):
+        records = RATES[:3] + ["E|TSTRATES|00001|00000"]
+        run = self.run_model(records, declared={"TSTRATES": 3})
+        suite = run["suites"][0]
+        self.assertFalse(suite["ended"])
+        self.assertEqual([c["name"] for c in suite["cases"]], ["large amount gets the top rate"])
+        self.assertEqual((run["totals"]["errors"], run["totals"]["cases"]), (1, 1))
+        self.assertFalse(run["ok"])
+        self.assertEqual([w["code"] for w in run["warnings"]], ["CBLT-W313"])
+        self.assertIn("TSTRATES stopped after starting 1 of the 3 test case(s) it declares, "
+                      "in or after test case 'large amount gets the top rate'", run["warnings"][0]["message"])
+
+    def test_suite_with_no_count_of_declared_cases_is_not_checked(self):
+        # a hand-written test, or a manifest written before the count existed
+        run = self.run_model(RATES[:3] + ["E|TSTRATES"])
+        self.assertTrue(run["suites"][0]["ended"])
+        self.assertEqual(run["warnings"], [])
+
+    def test_suite_with_a_full_log_is_not_checked(self):
+        # past the size of the log, the records of test cases are lost too
+        records = ["T|TSTRATES", case_record("many asserts")]
+        records += [assert_record("P", n, "EQN", "1", "1") for n in range(1, results.LOG_ENTRIES)]
+        records.append(f"E|TSTRATES|{results.LOG_ENTRIES + 10:05d}|00000")
+        run = self.run_model(records, declared={"TSTRATES": 2})
+        self.assertTrue(run["suites"][0]["ended"])
+        self.assertNotIn("CBLT-W313", [w["code"] for w in run["warnings"]])
+
     def test_suite_that_never_started_is_missing_and_warned(self):
         suites = [SuiteRef("TSTRATES", "tests/RATES.cblt"), SuiteRef("TSTLATER", "tests/LATER.cblt")]
         run = self.run_model(suites=suites)

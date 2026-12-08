@@ -46,6 +46,22 @@ class ManifestTest(TempDirTestCase):
         _, back = read_manifest(MANIFEST)
         self.assertEqual(back.left_out, [])
 
+    def test_the_test_cases_each_suite_declares_survive_the_round_trip(self):
+        # 'report' checks that each DSL suite reported every test case (CBLT-W313)
+        gen = Generated(suites=[SuiteRef("TSTZ", "tests/Z.cblt", "Runs"), SuiteRef("TSTHAND", "tests/TSTHAND.cbl")],
+                        declared={"TSTZ": 3})
+        man, back = self.round_trip(gen)
+        self.assertEqual(man["declared"], {"TSTZ": 3})
+        self.assertEqual(back.declared, {"TSTZ": 3})
+
+    def test_a_manifest_written_before_declared_existed_checks_no_suite(self):
+        man, _ = self.round_trip(Generated(suites=[SuiteRef("TSTZ", "tests/Z.cblt", "Runs")], declared={"TSTZ": 3}))
+        del man["declared"]
+        with open(MANIFEST, "w", encoding="utf-8") as fh:
+            json.dump(man, fh)
+        _, back = read_manifest(MANIFEST)
+        self.assertEqual(back.declared, {})
+
 
 class StageNotUtf8Test(TempDirTestCase):
     """A program and a copybook saved in Latin-1 reach build/remote/ with

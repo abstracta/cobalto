@@ -16,6 +16,9 @@ from .model import SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
 # would also remove "\x85" and "\xa0", which in a record read one character
 # per byte are bytes of UTF-8 characters such as "Å" (C3 85) and "à" (C3 A0).
 PAD = string.whitespace
+# Entries of the log of a suite, test cases plus asserts: CBLT-LOG OCCURS
+# 500 TIMES in lib/CBLTCTX.cpy. Past it, records of test cases are lost too.
+LOG_ENTRIES = 500
 
 
 def read_records(path, fmt):
@@ -187,15 +190,29 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
 
     A suite that generating left out of the run (gen.left_out, CBLT-W311)
     comes after the others, with no cases, "ended" false and "left_out"
-    saying why; it counts as one error."""
+    saying why; it counts as one error.
+
+    A DSL suite that reached its end record with fewer test cases than it
+    declares (gen.declared) returned early: something returned from the
+    suite program in the middle of a test case. It has "ended" false, as an
+    aborted suite, and CBLT-W313 says where it stopped. When its log is
+    full, the missing records may be lost ones, so it is not checked."""
     meta = {s.id: (s.file, s.description) for s in gen.suites}
     tot = {"cases": 0, "asserts": 0, "failed_asserts": 0, "failed_cases": 0, "skipped": 0, "errors": 0,
            "interface": 0, "internal": 0}
-    out, unlogged_warnings, sql_warnings = [], [], []
+    out, unlogged_warnings, sql_warnings, early_warnings = [], [], [], []
     for s in parsed:
         file, desc = meta.get(s["name"], ("", ""))
         original = gen.inprog.get(s["name"])
         implicit = not s["cases"]
+        ended = s["ended"]
+        declared = gen.declared.get(s["name"])
+        entries = len(s["cases"]) + sum(len(c["asserts"]) for c in s["cases"])
+        if ended and declared is not None and len(s["cases"]) < declared and entries < LOG_ENTRIES:
+            ended = False
+            early_warnings.append({"code": "CBLT-W313", "message": MESSAGES["W313"].format(
+                suite=s["name"], ran=len(s["cases"]), declared=declared,
+                case=s["cases"][-1]["name"] if s["cases"] else "?")})
         cases = []
         for c in s["cases"] or [{"name": s["name"], "ignored": False, "asserts": []}]:
             kind, reasons = gen.case_kinds.get((s["name"], c["name"]), ("", []))
@@ -213,7 +230,7 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
                           "status": "skipped" if c["ignored"] else "failed" if failed else "passed",
                           "kind": kind, "reasons": reasons, "implicit": implicit, "asserts": asserts,
                           "output": outputs.get((s["name"], None if implicit else c["name"]), [])})
-            if implicit and not s["ended"]:
+            if implicit and not ended:
                 continue
             tot["cases"] += 1
             tot["asserts"] += len(asserts)
@@ -222,7 +239,7 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
             tot["skipped"] += 1 if c["ignored"] else 0
             if kind:
                 tot[kind] += 1
-        if not s["ended"]:
+        if not ended:
             tot["errors"] += 1
         # The suite counts every assert, but its log keeps a fixed number of
         # entries. Past that, the end record still says how many ran and how
@@ -240,7 +257,7 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
                 suite=s["name"], asserts=s.get("asserts", logged), failed=s.get("failed", logged_failed),
                 logged=logged)})
         out.append({"id": s["name"], "file": os.path.relpath(file) if file else "", "description": desc or "",
-                    "in_program": original is not None, "program": original, "ended": s["ended"],
+                    "in_program": original is not None, "program": original, "ended": ended,
                     "unlogged_asserts": unlogged, "unlogged_failures": hidden, "left_out": None, "cases": cases})
     left_warnings = []
     for x in gen.left_out:
@@ -263,7 +280,7 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
         warnings.append({"code": "CBLT-W301", "message": MESSAGES["W301"].format(n=missing)})
     if cut:
         warnings.append({"code": "CBLT-W307", "message": MESSAGES["W307"].format(n=len(cut), col=max(cut))})
-    warnings += unlogged_warnings + sql_warnings + left_warnings
+    warnings += unlogged_warnings + early_warnings + sql_warnings + left_warnings
     return {"schema": SCHEMA, "cobalto": VERSION, "profile": profile, "binary_exit": rc,
             "ok": not (tot["failed_asserts"] or tot["errors"] or rc),
             "totals": tot, "suites": out, "missing_suites": missing,
