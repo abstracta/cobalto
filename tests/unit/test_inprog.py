@@ -392,6 +392,129 @@ class StopLeavesTheCopyTest(TempDirTestCase):
         self.assertIsNone(inprog.nested_run(stmts[3:], "free"))
 
 
+# A made-up account step that calls a dispatcher. Activity 998 is the
+# abend activity, from which the dispatcher does not return. The program
+# has no stop of its own: only a mock can end it.
+FEE_PROGRAM = program_text("""
+    MAIN-PARA.
+        PERFORM 1000-CHECK
+        ADD 5 TO WS-FEE
+        MOVE 202 TO WS-ACT
+        CALL 'DSPTCH' USING WS-ACT.
+    1000-CHECK.
+        IF WS-TYPE NOT = 'SV'
+            MOVE 998 TO WS-ACT
+            CALL 'DSPTCH' USING WS-ACT
+                NOT ON EXCEPTION
+                    MOVE 'Y' TO WS-CALLED
+            END-CALL
+        END-IF
+        MOVE 'Y' TO WS-CHECKED.
+    9100-ABEND.
+        MOVE 998 TO WS-ACT
+        CALL 'DSPTCH' USING WS-ACT.
+""", data="""
+    01  WS-TYPE                   PIC XX.
+    01  WS-FEE                    PIC 9(3).
+    01  WS-ACT                    PIC 9(3).
+    01  WS-CHECKED                PIC X VALUE 'N'.
+    01  WS-CALLED                 PIC X VALUE 'N'.
+""", program_id="FEEPROG")
+
+ABEND_MOCK = "MOCK CALL 'DSPTCH'\n    IF WS-ACT = 998\n        STOP RUN\n    END-IF\nEND-MOCK"
+
+
+class MockStopTest(TempDirTestCase):
+    """A STOP RUN on a line of its own in a MOCK CALL or MOCK PARAGRAPH block
+    is one more stop of the program: the routine the block stands for does
+    not return (#81)."""
+
+    def generate(self, *cases):
+        prog_path, _ = self.write_cobol(FEE_PROGRAM, "FEEPROG.cbl")
+        self.suite_path = self.write("SUITE.cblt", fixed(cases_text("FEEPROG", *cases)))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            self.writer, _ = inprog.generate(parse_dsl(self.suite_path), prog_path, [])
+        self.output = out.getvalue()
+        return [ln.strip() for ln in self.writer.lines]
+
+    def stop_at(self, lines, i):
+        """The lines of the stop that ends at SET CBLT-STOPPED, line i."""
+        return [ln.rstrip(".") for ln in lines[i - 3:i + 4]]
+
+    def test_the_stop_run_of_a_mock_call_becomes_a_stop_that_leaves_the_copy(self):
+        lines = self.generate(ABEND_MOCK + "\nRUN\nVERIFY STOP HAPPENED ONCE")
+        self.assertTrue(self.writer.resumable)
+        self.assertNotIn("STOP RUN", "\n".join(lines))
+        sets = [i for i, ln in enumerate(lines) if ln == "SET CBLT-STOPPED TO TRUE"]
+        # one for each CALL 'DSPTCH' of the program: the block goes in each one
+        self.assertEqual(len(sets), 3)
+        for i in sets:
+            self.assertEqual(self.stop_at(lines, i)[1:],
+                             ["ON SIZE ERROR CONTINUE", "END-ADD", "SET CBLT-STOPPED TO TRUE",
+                              "IF CBLT-RESUME NOT = ZERO", "EXIT PROGRAM", "END-IF"])
+            self.assertRegex(lines[i - 3], r"^ADD 1 TO CBLT-HIT\(\d+\)$")
+        # the stop counts where VERIFY STOP reads
+        counter = re.match(r"ADD 1 TO (CBLT-HIT\(\d+\))", lines[sets[0] - 3]).group(1)
+        self.assertIn(f"MOVE {counter} TO CBLT-ACT-NUM", lines)
+
+    def test_a_program_with_no_stop_of_its_own_gets_no_warning(self):
+        self.generate(ABEND_MOCK + "\nRUN\nVERIFY STOP HAPPENED ONCE")
+        self.assertNotIn("W304", self.output)
+
+    def test_the_statements_after_a_call_that_can_stop_are_guarded(self):
+        # without RUN, the stop sets the flag and the CALL returns: what
+        # follows it in its paragraph does not run, as after any stop
+        lines = self.generate(ABEND_MOCK + "\nPERFORM 1000-CHECK")
+        self.assertFalse(self.writer.resumable)
+        self.assertNotIn("EXIT PROGRAM", lines)
+        checked = lines.index("MOVE 'Y' TO WS-CHECKED")
+        self.assertEqual(lines[checked - 1:checked + 2], ["IF CBLT-NOT-STOPPED", "MOVE 'Y' TO WS-CHECKED", "END-IF."])
+
+    def test_not_on_exception_does_not_run_after_the_stop(self):
+        lines = self.generate(ABEND_MOCK + "\nPERFORM 1000-CHECK")
+        called = [i for i, ln in enumerate(lines) if ln == "MOVE 'Y' TO WS-CALLED"]
+        # in the mock it is guarded; in the original CALL, under WHEN OTHER, it is not
+        self.assertEqual(len(called), 2)
+        self.assertEqual(lines[called[0] - 1:called[0] + 2],
+                         ["IF CBLT-NOT-STOPPED", "MOVE 'Y' TO WS-CALLED", "END-IF"])
+        self.assertEqual(lines[called[1] - 1], "NOT ON EXCEPTION")
+
+    def test_a_mock_with_no_stop_run_changes_nothing(self):
+        lines = self.generate("MOCK CALL 'DSPTCH'\n    MOVE 1 TO WS-FEE\nEND-MOCK\nRUN")
+        self.assertFalse(self.writer.resumable)
+        text = "\n".join(lines)
+        for word in ("CBLT-STOPPED TO TRUE", "IF CBLT-NOT-STOPPED", "CBLT-RESUME"):
+            self.assertNotIn(word, text)
+
+    def test_the_stop_run_of_a_mock_paragraph_is_a_stop_too(self):
+        lines = self.generate("MOCK PARAGRAPH 9100-ABEND\n    MOVE 16 TO WS-FEE\n    STOP RUN.\nEND-MOCK\nRUN")
+        self.assertTrue(self.writer.resumable)
+        abend = lines.index("9100-ABEND.")
+        stop = lines.index("SET CBLT-STOPPED TO TRUE", abend)
+        self.assertEqual(lines[abend + 4:abend + 7], ["EVALUATE CBLT-MODE(1)", "WHEN 1", "MOVE 16 TO WS-FEE"])
+        self.assertEqual(lines[stop + 1:stop + 4], ["IF CBLT-RESUME NOT = ZERO", "EXIT PROGRAM", "END-IF"])
+        self.assertEqual(lines[stop + 4], "WHEN OTHER")
+
+    def test_the_return_code_the_block_sets_is_the_one_at_the_stop(self):
+        lines = self.generate("MOCK CALL 'DSPTCH'\n    MOVE 16 TO RETURN-CODE\n    STOP RUN\nEND-MOCK\nRUN\n"
+                              "EXPECT RETURN-CODE TO BE NUMERIC 16")
+        stop = lines.index("SET CBLT-STOPPED TO TRUE")
+        self.assertEqual(lines[stop - 3:stop],
+                         ["IF CBLT-NOT-STOPPED", "MOVE RETURN-CODE TO CBLT-RC-STOP", "END-IF"])
+        self.assertEqual(lines[stop - 7], "MOVE 16 TO RETURN-CODE")
+
+    def test_a_stop_run_far_to_the_right_still_fits_in_72_columns(self):
+        deep = "MOCK CALL 'DSPTCH'\n" + " " * 48 + "STOP RUN\nEND-MOCK\nRUN"
+        self.generate(deep)
+        self.assertEqual([ln for ln in self.writer.lines if width(ln) > 72], [])
+
+    def test_a_run_inside_a_statement_is_an_error_when_a_mock_can_stop(self):
+        with self.assertRaises(inprog.DslError) as raised:
+            self.generate(ABEND_MOCK + "\nIF WS-FEE = 0\n    RUN\nEND-IF")
+        self.assertIn("RUN inside another statement of the test case", raised.exception.message)
+
+
 # A made-up program with one target of each kind that a VERIFY counts
 # without a mock: a paragraph, a CALL, file statements and a stop.
 TICKER_PROGRAM = """

@@ -2466,6 +2466,131 @@ def w313_copy(p):
 """)
 
 
+# A made-up account step that calls a dispatcher. From activity 9998
+# (abend) and 9999 (end) the dispatcher does not return: it ends the run
+# unit. The paragraph 9100-ABEND has a statement after the CALL that
+# production never runs.
+FEESTEP = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. FEESTEP.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  CTL-BLOCK.
+           05  CTL-ACTIVITY          PIC 9(4).
+           05  CTL-USER-CC           PIC X(4).
+       01  ACC-TYPE                  PIC XX.
+       01  ACC-FEE                   PIC 9(3) VALUE 0.
+       01  ACC-MSG                   PIC X(20) VALUE SPACES.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           PERFORM 1000-CHECK
+           PERFORM 2000-CALC-FEE
+           MOVE 0202 TO CTL-ACTIVITY
+           CALL 'DSPTCH' USING CTL-BLOCK
+           PERFORM 9000-END.
+       1000-CHECK.
+           IF ACC-TYPE NOT = 'SV' AND ACC-TYPE NOT = 'CK'
+               MOVE 'BT01' TO CTL-USER-CC
+               PERFORM 9100-ABEND
+           END-IF.
+       2000-CALC-FEE.
+           MOVE 12 TO ACC-FEE.
+       9000-END.
+           MOVE 9999 TO CTL-ACTIVITY
+           CALL 'DSPTCH' USING CTL-BLOCK.
+       9100-ABEND.
+           MOVE 9998 TO CTL-ACTIVITY
+           CALL 'DSPTCH' USING CTL-BLOCK
+           MOVE 'ABEND RETURNED' TO ACC-MSG.
+"""
+
+DSPTCH_MOCK = """\
+           MOCK CALL 'DSPTCH'
+               IF CTL-ACTIVITY = 9998
+                   MOVE 16 TO RETURN-CODE
+                   STOP RUN
+               END-IF
+               IF CTL-ACTIVITY = 9999
+                   STOP RUN
+               END-IF
+           END-MOCK
+"""
+
+
+@scenario("MOCK-STOP", "a STOP RUN in a MOCK CALL or MOCK PARAGRAPH block ends the program: a routine that does "
+          "not return", rc=0,
+          expect=("PASS  an unknown account type ends the step",
+                  "PASS  a savings account pays its fee and ends",
+                  "PASS  the abend paragraph, with PERFORM",
+                  "PASS  a mocked abend paragraph ends the step",
+                  "Cases: 4  Asserts: 16  Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("CBLT-W304", "CBLT-W313"))
+def mock_stop(p):
+    p.write("src/FEESTEP.cbl", FEESTEP)
+    p.write("tests/FEESTEP.cblt", f"""\
+       TESTSUITE TSTFEE 'A dispatcher that does not return'
+       PROGRAM FEESTEP
+
+       TESTCASE 'an unknown account type ends the step'
+{DSPTCH_MOCK}           MOVE 'XX' TO ACC-TYPE
+           RUN
+           EXPECT ACC-FEE TO BE NUMERIC 0
+           EXPECT CTL-USER-CC TO BE 'BT01'
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           VERIFY CALL 'DSPTCH' HAPPENED ONCE
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'a savings account pays its fee and ends'
+{DSPTCH_MOCK}           MOVE 'SV' TO ACC-TYPE
+           RUN
+           EXPECT ACC-FEE TO BE NUMERIC 12
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+           VERIFY CALL 'DSPTCH' HAPPENED 2 TIMES
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'the abend paragraph, with PERFORM'
+{DSPTCH_MOCK}           PERFORM 9100-ABEND
+           EXPECT ACC-MSG TO BE SPACES
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'a mocked abend paragraph ends the step'
+           MOCK PARAGRAPH 9100-ABEND
+               MOVE 20 TO RETURN-CODE
+               STOP RUN.
+           END-MOCK
+           MOVE 'XX' TO ACC-TYPE
+           MOVE 0 TO ACC-FEE
+           RUN
+           EXPECT ACC-FEE TO BE NUMERIC 0
+           EXPECT RETURN-CODE TO BE NUMERIC 20
+           VERIFY CALL 'DSPTCH' NEVER HAPPENED
+           VERIFY STOP HAPPENED ONCE
+""")
+
+
+@scenario("E200-MOCK-STOP", "a STOP RUN with a phrase in a MOCK CALL block is an error: it goes on a line of its own",
+          rc=2,
+          expect=("CBLT-E200", "tests/FEESTEP.cblt:7:",
+                  "STOP RUN in the MOCK CALL block of test case 'the dispatcher ends the step' goes on a line of "
+                  "its own"))
+def e200_mock_stop(p):
+    p.write("src/FEESTEP.cbl", FEESTEP)
+    p.write("tests/FEESTEP.cblt", """\
+       TESTSUITE TSTFEE 'A dispatcher that does not return'
+       PROGRAM FEESTEP
+
+       TESTCASE 'the dispatcher ends the step'
+           MOCK CALL 'DSPTCH'
+               IF CTL-ACTIVITY = 9998
+                   STOP RUN RETURNING 16
+               END-IF
+           END-MOCK
+           MOVE 'XX' TO ACC-TYPE
+           RUN
+""")
+
+
 @scenario("W304-FILE", "MOCK FILE on a file with no statement to replace: warns that the MOCK has no effect", rc=0,
           expect=("CBLT-W304: there are no input-output (SORT-WORK) statements in SORTUSE; the MOCK has no effect",
                   "Cases: 1  Asserts: 1  Failures: 0"))

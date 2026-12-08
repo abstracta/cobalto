@@ -6,7 +6,7 @@ import unittest
 import support  # noqa: F401  (puts src/ on sys.path)
 
 from cobalto.cobolgen import cut, width
-from cobalto.suggest import fill_expected, lint_suite
+from cobalto.suggest import SYSTEM, fill_expected, lint_suite
 
 MESSAGE = "EXPECT WS-NAME TO BE 'MUÑOS'"
 
@@ -43,6 +43,15 @@ class FillExpectedTest(unittest.TestCase):
         # EXPECT WS-NAME TO BE '...' would take 64 characters and 94 bytes
         text, n = fill_expected(suite("same name"), run_with("same name", "Ñ" * 30))
         self.assertEqual((n, text), (0, suite("same name")))
+
+
+class SystemPromptTest(unittest.TestCase):
+    def test_it_gives_the_rule_on_stops_in_a_suite_with_its_exception(self):
+        # the parser rejects every stop in a suite (#80) but the STOP RUN that
+        # ends a MOCK CALL or MOCK PARAGRAPH of a routine that does not return (#81)
+        text = " ".join(SYSTEM.split())
+        self.assertIn("no GOBACK, EXIT PROGRAM or STOP RUN in the suite (except the one in a MOCK below)", text)
+        self.assertIn("a STOP RUN alone on its line in the block, or in a MOCK PARAGRAPH, ends the program", text)
 
 
 class LintSuiteTest(unittest.TestCase):

@@ -58,7 +58,8 @@ WORKING-STORAGE SECTION., BEFORE-EACH, END-BEFORE, AFTER-EACH, END-AFTER, \
 TESTCASE, IGNORE, MOCK, END-MOCK, ON, EXPECT, VERIFY) go in column 8; the \
 COBOL of the cases goes from column 12 on. No line goes past column 72. \
 Comments: asterisk in column 7. COBOL 85 only: MOVE, ADD, COMPUTE, \
-PERFORM, CALL, IF, EVALUATE, STRING, INSPECT; no GOBACK, no intrinsic \
+PERFORM, CALL, IF, EVALUATE, STRING, INSPECT; no GOBACK, EXIT PROGRAM or \
+STOP RUN in the suite (except the one in a MOCK below), no intrinsic \
 functions and no dialect syntax. The statements inside TESTCASE, \
 BEFORE-EACH, AFTER-EACH and MOCK do NOT end with a period.
 
@@ -93,7 +94,10 @@ field of its WORKING-STORAGE, and the LINKAGE items become WORKING-STORAGE items
 (they are set with MOVE). MOCK and VERIFY exist only in this mode:
   MOCK PARAGRAPH name ... END-MOCK      replaces the paragraph with the block
   MOCK CALL 'PROG' ... END-MOCK         replaces the CALLs; the block can set
-                                        the parameters, which are fields of the program
+                                        the parameters, which are fields of the program.
+                                        For a routine that does not return (an abend
+                                        routine), a STOP RUN alone on its line in the
+                                        block, or in a MOCK PARAGRAPH, ends the program
   MOCK FILE file                        replaces OPEN/CLOSE/READ/WRITE/REWRITE/
       ON READ                           DELETE/START on the file; in ON READ you
           EVALUATE CBLT-READ-COUNT      fill in the FD record (1st read:
