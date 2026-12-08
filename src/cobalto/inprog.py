@@ -534,6 +534,14 @@ class Generator:
                         self.mocked_ranges.append((site.stmt.start, site.stmt.end))
         if self.stub:
             self.collect_sql_stubs()
+        # an ENTRY of the original gives the program one more name to be
+        # called by, with USING items that have to be in LINKAGE. The copy
+        # has those items in WORKING-STORAGE, and the original, compiled
+        # as written, already defines that name: in the copy the statement
+        # does nothing, which is what an ENTRY does when the flow reaches it
+        for st in p.statements:
+            if st.verb == "ENTRY" and st.start not in self.sites_by_start:
+                self.sites_by_start[st.start] = [Site(None, st, "", {})]
 
     def collect_sql_stubs(self):
         """Without a precompiler every EXEC SQL of the PROCEDURE DIVISION is
@@ -906,6 +914,9 @@ class Generator:
             return
         if st.verb in ("OPEN", "CLOSE"):
             self.emit_open_close(sites, st, indent)
+            return
+        if st.verb == "ENTRY":
+            w.b("CONTINUE", o, indent)
             return
         site = sites[0]
         tgt = site.target

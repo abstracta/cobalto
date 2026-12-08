@@ -466,6 +466,48 @@ class CallStaticTest(TempDirTestCase):
         self.assertEqual(caught.exception.code, "E406")
 
 
+ENTRY_PROGRAM = program_text("""
+    MAIN-PARA.
+        ENTRY "ALTNAME1" USING LK-REPLY.
+        PERFORM SET-REPLY.
+        GOBACK.
+    SET-REPLY.
+        ENTRY "ALTNAME2"
+            USING LK-REPLY
+        MOVE 64 TO LK-REPLY.
+""", data="""
+    01  WS-CALLS                  PIC 9(3).
+    LINKAGE SECTION.
+    01  LK-REPLY                  PIC 99.
+""", program_id="ENTPROG", using="LK-REPLY")
+
+
+class EntryTest(TempDirTestCase):
+    """An ENTRY of the program under test does nothing in the copy: its
+    USING items are no longer in LINKAGE there, and the original program
+    already defines that name."""
+
+    def generate(self, body):
+        prog_path, _ = self.write_cobol(ENTRY_PROGRAM, "ENTPROG.cbl")
+        suite_path = self.write("SUITE.cblt", fixed(cases_text("ENTPROG", body)))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            writer, _ = inprog.generate(parse_dsl(suite_path), prog_path, [])
+        return [ln.strip() for ln in writer.lines]
+
+    def test_each_entry_becomes_continue(self):
+        lines = self.generate("RUN USING LK-REPLY")
+        self.assertEqual([ln for ln in lines if "ALTNAME" in ln or ln.startswith(("ENTRY", "USING"))], [])
+        at = lines.index("PERFORM SET-REPLY.")
+        self.assertEqual(lines[at - 1], "CONTINUE.")
+        self.assertIn("MOVE 64 TO LK-REPLY.", lines)
+
+    def test_entry_inside_a_mocked_paragraph(self):
+        lines = self.generate("MOCK PARAGRAPH SET-REPLY\n    MOVE 1 TO LK-REPLY\nEND-MOCK\nRUN USING LK-REPLY")
+        self.assertEqual([ln for ln in lines if "ALTNAME" in ln or ln.startswith("ENTRY")], [])
+        self.assertIn("MOVE 64 TO LK-REPLY", lines)
+
+
 class MockStopTest(TempDirTestCase):
     """A STOP RUN on a line of its own in a MOCK CALL or MOCK PARAGRAPH block
     is one more stop of the program: the routine the block stands for does

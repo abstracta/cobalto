@@ -2707,6 +2707,57 @@ def e200_stop(p):
 """)
 
 
+ENTRY_PROGRAM = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. MULTIENT.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-CALLS                  PIC 9(3) VALUE ZERO.
+       LINKAGE SECTION.
+       01  LK-REPLY                  PIC 99.
+       PROCEDURE DIVISION USING LK-REPLY.
+       MAIN-PARA.
+           ENTRY "ALTNAME1" USING LK-REPLY.
+           ADD 1 TO WS-CALLS.
+           MOVE 64 TO LK-REPLY.
+           GOBACK.
+"""
+
+
+@scenario("ENTRY-USING", "an in-program suite tests a program with ENTRY ... USING: the copy leaves the ENTRY "
+          "out, and an external suite still calls the original by that name",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  the main flow answers 64", "PASS  the entry answers 64",
+                  "Cases: 2  Asserts: 3  Failures: 0  Skipped: 0  Errors: 0", "src/MULTIENT.cbl  (MULTIENT)"),
+          absent=("CBLT-E", "CBLT-W305"))
+def entry_using(p):
+    p.write("src/MULTIENT.cbl", ENTRY_PROGRAM)
+    p.write("tests/MULTIENT.cblt", """\
+       TESTSUITE TSTMULTIENT 'A program with an ENTRY'
+       PROGRAM MULTIENT
+
+       WORKING-STORAGE SECTION.
+       01  T-REPLY                   PIC 99.
+
+       TESTCASE 'the main flow answers 64'
+           MOVE ZERO TO T-REPLY
+           RUN USING T-REPLY
+           EXPECT T-REPLY TO BE NUMERIC 64
+           EXPECT WS-CALLS TO BE NUMERIC 1
+""")
+    p.write("tests/ALTNAME.cblt", """\
+       TESTSUITE TSTALTNAME 'The same program, called by its ENTRY'
+
+       WORKING-STORAGE SECTION.
+       01  T-REPLY                   PIC 99.
+
+       TESTCASE 'the entry answers 64'
+           MOVE ZERO TO T-REPLY
+           CALL 'ALTNAME1' USING T-REPLY
+           EXPECT T-REPLY TO BE NUMERIC 64
+""")
+
+
 @scenario("W313", "a GOBACK in a copybook that an in-program suite copies returns from the copy: the suite is an "
           "error that says where it stopped, not a pass", rc=1,
           expect=("CBLT-W313: TSTDECL stopped after starting 1 of the 2 test case(s) it declares, in or after "
