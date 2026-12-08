@@ -22,6 +22,7 @@ import concurrent.futures
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -318,12 +319,13 @@ def base_project(p):
 SCENARIOS = {}
 
 
-def scenario(code, title, args=("test",), rc=None, expect=(), absent=(), env=None):
+def scenario(code, title, args=("test",), rc=None, expect=(), absent=(), env=None, timeout=600):
     """Registers a scenario: `setup(p)` prepares the project; then the CLI runs
-    with `args`, and `rc` and every text in `expect` are required."""
+    with `args`, and `rc` and every text in `expect` are required. A run that
+    takes more than `timeout` seconds fails the scenario."""
     def deco(setup):
         SCENARIOS[code] = dict(code=code, title=title, setup=setup, args=list(args), rc=rc,
-                               expect=list(expect), absent=list(absent), env=env or {})
+                               expect=list(expect), absent=list(absent), env=env or {}, timeout=timeout)
         return setup
     return deco
 
@@ -2312,6 +2314,158 @@ def w312(p):
 """)
 
 
+# A program whose DECLARATIVES return with GOBACK when the OPEN of its input
+# fails. The copy rewrites the stops of the program from its first paragraph
+# on, not those in DECLARATIVES, so this GOBACK returns from the copy in the
+# middle of a test case (#80).
+DECLRET = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. DECLRET.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT IN-FILE ASSIGN TO "no-such-input.dat"
+               ORGANIZATION IS LINE SEQUENTIAL
+               FILE STATUS IS WS-FS.
+       DATA DIVISION.
+       FILE SECTION.
+       FD  IN-FILE.
+       01  IN-REC                    PIC X(10).
+       WORKING-STORAGE SECTION.
+       01  WS-FS                     PIC XX.
+       01  WS-STEP                   PIC 9(2) VALUE 0.
+       PROCEDURE DIVISION.
+       DECLARATIVES.
+       IN-ERR SECTION.
+           USE AFTER STANDARD ERROR PROCEDURE ON IN-FILE.
+       IN-ERR-PARA.
+           MOVE 90 TO WS-STEP
+           GOBACK.
+       END DECLARATIVES.
+       MAIN SECTION.
+       0000-MAIN.
+           MOVE 1 TO WS-STEP
+           OPEN INPUT IN-FILE
+           MOVE 2 TO WS-STEP
+           CLOSE IN-FILE
+           STOP RUN.
+"""
+
+
+@scenario("E200-STOP", "a GOBACK in the COBOL of a suite is an error: it would end the suite in the middle of "
+          "its test cases", rc=2,
+          expect=("CBLT-E200", "tests/CALLER.cblt:6:",
+                  "GOBACK in the MOCK CALL block of test case 'the mock does not return' would return from the suite"))
+def e200_stop(p):
+    p.write("src/CALLER.cbl", """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CALLER.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-STEP                   PIC 9(2) VALUE 0.
+       PROCEDURE DIVISION.
+       0000-MAIN.
+           PERFORM 1000-WORK
+           STOP RUN.
+       1000-WORK.
+           MOVE 1 TO WS-STEP
+           CALL 'OTHER'
+           MOVE 2 TO WS-STEP.
+""")
+    p.write("tests/CALLER.cblt", """\
+       TESTSUITE TSTMSTOP 'GOBACK inside a MOCK CALL block'
+       PROGRAM CALLER
+
+       TESTCASE 'the mock does not return'
+           MOCK CALL 'OTHER'
+               GOBACK
+           END-MOCK
+           PERFORM 1000-WORK
+           EXPECT WS-STEP TO BE NUMERIC 1
+
+       TESTCASE 'the next case'
+           EXPECT WS-STEP TO BE NUMERIC 1
+""")
+
+
+@scenario("W313", "a GOBACK in DECLARATIVES returns from the in-program copy: the suite is an error that says "
+          "where it stopped, not a pass", rc=1,
+          expect=("CBLT-W313: TSTDECL stopped after starting 1 of the 2 test case(s) it declares, in or after "
+                  "test case 'the declarative returns', and the rest did not run",
+                  "ERROR the suite aborted before finishing",
+                  "Cases: 1  Asserts: 0  Failures: 0  Skipped: 0  Errors: 1"))
+def w313(p):
+    p.write("src/DECLRET.cbl", DECLRET)
+    p.write("tests/DECLRET.cblt", """\
+       TESTSUITE TSTDECL 'GOBACK in DECLARATIVES'
+       PROGRAM DECLRET
+
+       TESTCASE 'the declarative returns'
+           PERFORM 0000-MAIN
+           EXPECT WS-STEP TO BE NUMERIC 2
+
+       TESTCASE 'never runs'
+           EXPECT WS-STEP TO BE NUMERIC 2
+""")
+
+
+@scenario("W313-RUN", "the same return in a suite that also has RUN: the copy is called again and ends, instead "
+          "of running its test cases again forever", rc=1, timeout=120,
+          expect=("CBLT-W313: TSTDECLR stopped after starting 2 of the 4 test case(s) it declares, in or after "
+                  "test case 'PERFORM: the declarative returns', and the rest did not run",
+                  "PASS  RUN: the declarative returns  (1 asserts)",
+                  "Cases: 2  Asserts: 1  Failures: 0  Skipped: 0  Errors: 1"))
+def w313_run(p):
+    p.write("src/DECLRET.cbl", DECLRET)
+    p.write("tests/DECLRET.cblt", """\
+       TESTSUITE TSTDECLR 'GOBACK in DECLARATIVES, with RUN'
+       PROGRAM DECLRET
+
+       TESTCASE 'RUN: the declarative returns'
+           RUN
+           EXPECT WS-STEP TO BE NUMERIC 90
+
+       TESTCASE 'PERFORM: the declarative returns'
+           PERFORM 0000-MAIN
+           EXPECT WS-STEP TO BE NUMERIC 90
+
+       IGNORE
+       TESTCASE 'ignored'
+           EXPECT WS-STEP TO BE NUMERIC 90
+
+       TESTCASE 'never runs'
+           EXPECT WS-STEP TO BE NUMERIC 90
+""")
+
+
+@scenario("W313-COPY", "a GOBACK in a copybook that an external suite copies: the suite is an error, not a pass",
+          rc=1,
+          expect=("CBLT-W313: TSTCALC stopped after starting 1 of the 2 test case(s) it declares, in or after "
+                  "test case 'the copybook returns'",
+                  "Cases: 1  Asserts: 0  Failures: 0  Skipped: 0  Errors: 1"))
+def w313_copy(p):
+    p.write("src/CALC.cbl", CALC)
+    p.write("src/LEAVE.cpy", "           GOBACK.\n")
+    p.write("tests/CALC.cblt", """\
+       TESTSUITE TSTCALC 'Addition'
+
+       WORKING-STORAGE SECTION.
+       01  WS-A                      PIC 9(4).
+       01  WS-B                      PIC 9(4).
+       01  WS-SUM                    PIC 9(5).
+
+       TESTCASE 'the copybook returns'
+           COPY LEAVE.
+           EXPECT WS-SUM TO BE NUMERIC 5
+
+       TESTCASE 'never runs'
+           MOVE 2 TO WS-A
+           MOVE 3 TO WS-B
+           CALL "CALC" USING WS-A WS-B WS-SUM
+           EXPECT WS-SUM TO BE NUMERIC 5
+""")
+
+
 @scenario("W304-FILE", "MOCK FILE on a file with no statement to replace: warns that the MOCK has no effect", rc=0,
           expect=("CBLT-W304: there are no input-output (SORT-WORK) statements in SORTUSE; the MOCK has no effect",
                   "Cases: 1  Asserts: 1  Failures: 0"))
@@ -2926,11 +3080,22 @@ def run_scenario(sc, base_dir, keep):
     env = dict(os.environ)
     env.update(sc["env"])
     env = {k: v for k, v in env.items() if v != "" or k not in sc["env"]}
-    r = subprocess.run(CLI + sc["args"], cwd=root, capture_output=True, text=True, env=env, timeout=600)
-    out = r.stdout + r.stderr
+    # its own process group, so that a test binary that hangs dies with the CLI
+    proc = subprocess.Popen(CLI + sc["args"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, env=env, start_new_session=True)
+    try:
+        stdout, stderr = proc.communicate(timeout=sc["timeout"])
+    except subprocess.TimeoutExpired:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+        proc.communicate()
+        return False, f"the run did not end within {sc['timeout']} seconds"
+    out = stdout + stderr
     problems = []
-    if sc["rc"] is not None and r.returncode != sc["rc"]:
-        problems.append(f"exit {r.returncode}, expected {sc['rc']}")
+    if sc["rc"] is not None and proc.returncode != sc["rc"]:
+        problems.append(f"exit {proc.returncode}, expected {sc['rc']}")
     for text in sc["expect"]:
         if text not in out:
             problems.append(f"missing '{text}'")

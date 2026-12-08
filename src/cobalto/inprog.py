@@ -1135,6 +1135,14 @@ class Generator:
             w.b(f"IF {RESUME} NOT = ZERO")
             w.b("GO TO CBLT-RESUME-AT", None, 4)
             w.b("END-IF")
+            # A later call with no RUN in progress comes back from a return
+            # that the copy does not rewrite, such as a GOBACK in DECLARATIVES.
+            # Starting again from the first case would repeat it forever: the
+            # copy ends, and the reader of the results reports the test cases
+            # that did not run (CBLT-W313).
+            w.b("IF CBLT-CASE-NR NOT = ZERO")
+            w.b("GO TO CBLT-DONE", None, 4)
+            w.b("END-IF")
         w.b("MOVE 1 TO CBLT-CASE-NR.")
         w.a("CBLT-DISPATCH.")
         self.emit_dispatch()
@@ -1245,7 +1253,8 @@ class Generator:
             w.a(f"01  {RC_STOP}              PIC S9(9).")
         w.a("01  CBLT-MOCK-CTL.")
         w.b("05  CBLT-I                PIC 9(3).")
-        w.b("05  CBLT-CASE-NR          PIC 9(3).")
+        # zero until the first call of a copy the driver calls again (CBLT-MAIN)
+        w.b("05  CBLT-CASE-NR          PIC 9(3)" + (" VALUE ZERO." if self.resumable else "."))
         w.b(f"05  CBLT-READ-COUNT       PIC 9({COUNTER_DIGITS}).")
         w.b(f"05  CBLT-WRITE-COUNT      PIC 9({COUNTER_DIGITS}).")
         w.b(f"05  CBLT-CALL-COUNT       PIC 9({COUNTER_DIGITS}).")

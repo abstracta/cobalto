@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple, Optional
 
 from .cobolgen import AREA_B, CobolWriter, cut
+from .cobparse import fixed_columns
 from .messages import CobaltoError
 
 KW = re.compile(r"^\s*(TESTSUITE|TESTCASE|BEFORE-EACH|END-BEFORE|AFTER-EACH|END-AFTER|"
@@ -36,6 +37,10 @@ EXPECT_RE = re.compile(
     r"|(?P<val>.+)))\s*$", re.I)
 RC_WORD = re.compile(r"(?<![A-Za-z0-9-])RETURN-CODE(?![A-Za-z0-9-])", re.I)
 RC_SAVE = "CBLT-RC-SAVE"
+# The statements that return from a program or end the run unit. In the
+# COBOL a suite adds, they would return from the suite program in the
+# middle of its test cases (see stop_in_suite).
+SUITE_STOP = re.compile(r"(?<![A-Za-z0-9-])(GOBACK|EXIT\s+PROGRAM|STOP\s+RUN)(?![A-Za-z0-9-])", re.I)
 
 
 class DslError(CobaltoError):
@@ -266,7 +271,54 @@ def parse_dsl(path):
     if not s.program and (s.mocks or s.verifies or s.runs):
         first = min([m.line for m in s.mocks] + [v.line for v in s.verifies] + s.runs)
         raise DslError(first, "MOCK, VERIFY and RUN are only valid in a suite with PROGRAM (in-program mode)")
+    stop = stop_in_suite(s)
+    if stop is not None:
+        n, words, where = stop
+        raise DslError(n, f"{words} in {where} would return from the suite in the middle of its test cases, "
+                          "and the ones after it would not run: a suite cannot contain GOBACK, EXIT PROGRAM "
+                          "or STOP RUN. This is not about the stops of the program under test: in an "
+                          "in-program suite they end the test case, and VERIFY STOP counts them")
     return s
+
+
+def stop_word(text):
+    """The GOBACK, EXIT PROGRAM or STOP RUN in a line of COBOL of a suite,
+    in its code area and outside its literals and comments, or None. A
+    literal that goes on in the next line is cut where it opens."""
+    c7, c8, c73 = fixed_columns(text)
+    if text[c7:c8] in ("*", "/"):
+        return None
+    code = QUOTED.sub(" ", text[c8:c73]).split("*>", 1)[0]
+    code = re.split(r"['\"]", code, maxsplit=1)[0]
+    m = SUITE_STOP.search(code)
+    return " ".join(m.group(1).upper().split()) if m else None
+
+
+def stop_in_suite(s):
+    """The first GOBACK, EXIT PROGRAM or STOP RUN in the COBOL of a suite
+    that the generated program runs, as (line, statement, where it is), or
+    None: in BEFORE-EACH, AFTER-EACH, the test cases that are not ignored
+    and the MOCK blocks they declare. The generated program is called by
+    the driver once per suite, or again after a stop inside a RUN, and such
+    a statement would return to the driver in the middle of a test case:
+    the test cases after it would never run. A COPY in the suite is
+    not read, so the driver's check of the test cases a suite reported
+    (CBLT-W313) is what catches one inside a copybook."""
+    blocks = [("BEFORE-EACH", s.before), ("AFTER-EACH", s.after)]
+    blocks += [(f"test case '{c.name}'", c.stmts) for c in s.cases if not c.ignored]
+    found = []
+    for where, stmts in blocks:
+        for n, kind, payload in stmts:
+            lines = [(n, payload, where)] if kind == "COBOL" else []
+            if kind == "MOCK":
+                inner = list(payload.body) + [x for body in payload.ops.values() for x in body]
+                lines = [(m, text, f"the MOCK {payload.kind} block of {where}")
+                         for m, k, text in inner if k == "COBOL"]
+            for m, text, at in lines:
+                words = stop_word(text)
+                if words:
+                    found.append((m, words, at))
+    return min(found) if found else None
 
 
 def mentions_return_code(text):

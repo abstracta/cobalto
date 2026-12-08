@@ -25,6 +25,9 @@ class Generated:
     # in-program suites the driver calls again after a stop inside a RUN
     resumable: set = field(default_factory=set)
     case_kinds: dict = field(default_factory=dict)      # (suite id, case name) -> (kind, reasons)
+    # DSL suite id -> how many test cases it declares, ignored ones included:
+    # a suite that reports fewer returned early (CBLT-W313)
+    declared: dict = field(default_factory=dict)
     cov_map: dict = field(default_factory=dict)         # PROGRAM-ID -> coverage map (coverage.Plan.to_json)
     # external suites left out of the run because they call a program that
     # is not in the build (CBLT-W311): {id, file, description, calls, cases}

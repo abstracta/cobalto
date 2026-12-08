@@ -477,6 +477,114 @@ class PlainCobolTest(DslTestCase):
         self.assertEqual(parsed.program, '"legacy/BILLING.cbl"')
 
 
+class SuiteStopTest(DslTestCase):
+    """A GOBACK, EXIT PROGRAM or STOP RUN in the COBOL of a suite would return
+    from the suite program in the middle of its test cases (#80)."""
+
+    def assert_rejected(self, text, fragment, words, where):
+        err = self.error(text)
+        self.assertEqual(err.code, "E200")
+        self.assertEqual(err.kw["line"], self.line(fragment))
+        self.assertTrue(err.kw["detail"].startswith(f"{words} in {where} would return from the suite"),
+                        err.kw["detail"])
+
+    def test_goback_in_a_test_case(self):
+        self.assert_rejected("""
+            TESTSUITE TSTSTOP 'stops'
+            TESTCASE 'one'
+                MOVE 1 TO WS-A
+                GOBACK
+                EXPECT WS-A TO BE NUMERIC 1
+        """, "GOBACK", "GOBACK", "test case 'one'")
+
+    def test_exit_program_in_before_each_and_stop_run_in_after_each(self):
+        self.assert_rejected("""
+            TESTSUITE TSTSTOP 'stops'
+            BEFORE-EACH
+                IF WS-A = 9 EXIT  PROGRAM END-IF
+            END-BEFORE
+            TESTCASE 'one'
+                MOVE 1 TO WS-A
+        """, "EXIT  PROGRAM", "EXIT PROGRAM", "BEFORE-EACH")
+        self.assert_rejected("""
+            TESTSUITE TSTSTOP 'stops'
+            AFTER-EACH
+                stop run
+            END-AFTER
+            TESTCASE 'one'
+                MOVE 1 TO WS-A
+        """, "stop run", "STOP RUN", "AFTER-EACH")
+
+    def test_goback_in_a_mock_call_block(self):
+        self.assert_rejected("""
+            TESTSUITE TSTSTOP 'stops'
+            PROGRAM CALLER
+            TESTCASE 'the mock does not return'
+                MOCK CALL 'OTHER'
+                    GOBACK
+                END-MOCK
+                PERFORM 1000-WORK
+        """, "GOBACK", "GOBACK", "the MOCK CALL block of test case 'the mock does not return'")
+
+    def test_goback_in_a_mock_file_block_of_before_each(self):
+        self.assert_rejected("""
+            TESTSUITE TSTSTOP 'stops'
+            PROGRAM CALLER
+            BEFORE-EACH
+                MOCK FILE IN-FILE
+                    ON READ
+                        GOBACK
+                END-MOCK
+            END-BEFORE
+            TESTCASE 'one'
+                PERFORM 1000-WORK
+        """, "GOBACK", "GOBACK", "the MOCK FILE block of BEFORE-EACH")
+
+    def test_the_first_one_in_the_file_is_reported(self):
+        self.assert_rejected("""
+            TESTSUITE TSTSTOP 'stops'
+            TESTCASE 'one'
+                MOVE 1 TO WS-A
+                STOP RUN
+            TESTCASE 'two'
+                GOBACK
+        """, "STOP RUN", "STOP RUN", "test case 'one'")
+
+    def test_words_literals_comments_and_ignored_cases_are_not_rejected(self):
+        parsed = self.suite("""
+            TESTSUITE TSTSTOP 'stops'
+            TESTCASE 'one'
+                MOVE 1 TO WS-GOBACK-FLAG STOP-RUN-COUNT
+                DISPLAY 'GOBACK' "STOP RUN" 'EXIT PROGRAM'
+                PERFORM UNTIL WS-A > 1
+                    ADD 1 TO WS-A
+                    EXIT PERFORM
+                END-PERFORM
+                MOVE 'EXIT' TO WS-B *> STOP RUN here would end the suite
+            * GOBACK in a comment line
+            IGNORE
+            TESTCASE 'pending'
+                GOBACK
+        """)
+        self.assertEqual(len(parsed.cases), 2)
+
+    def test_a_comment_line_with_a_sequence_number_is_not_rejected(self):
+        src = ("       TESTSUITE TSTSTOP 'stops'\n"
+               "       TESTCASE 'one'\n"
+               "000300*    GOBACK\n"
+               "           MOVE 1 TO WS-A\n")
+        parsed = parse_dsl(self.write("SUITE.cblt", src))
+        self.assertEqual(len(parsed.cases[0].stmts), 2)
+
+    def test_a_literal_that_goes_on_in_the_next_line_is_not_read_as_code(self):
+        src = ("       TESTSUITE TSTSTOP 'stops'\n"
+               "       TESTCASE 'one'\n"
+               "           MOVE 'A LONG TEXT THAT SAYS GOBACK AND GOES ON\n"
+               "      -    ' IN THE NEXT LINE' TO WS-B\n")
+        parsed = parse_dsl(self.write("SUITE.cblt", src))
+        self.assertEqual(len(parsed.cases[0].stmts), 2)
+
+
 class ParseVerifyTest(unittest.TestCase):
     def fields(self, text):
         v = parse_verify(7, text)
