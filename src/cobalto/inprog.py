@@ -51,10 +51,10 @@ import tempfile
 from . import coverage as covmod
 from .cobolgen import AREA_A, AREA_B, CobolWriter, cut, open_source, width
 from .cobparse import Program, ParseError, VERBS, sql_is_declaration, sql_verb
-from .dsl import (COUNTER_DIGITS, RC_SAVE, DslError, gen_expect, lib_call, mock_has_stop, mock_stop_line,
-                  suite_uses_return_code)
+from .dsl import (COUNTER_DIGITS, RC_SAVE, DslError, condition_tokens, gen_expect, lib_call, mock_has_stop,
+                  mock_stop_line, suite_uses_return_code)
 from .messages import CobaltoError, warn
-from .model import SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
+from .model import CALL_NO_MOCK_EXPECTED, CALL_NO_MOCK_MESSAGE, SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
 
 RC_STOP = "CBLT-RC-STOP"      # RETURN-CODE at the first stop of the case
 RESUME = "CBLT-RESUME"        # the RUN in progress: where the copy goes on when it is called again
@@ -128,12 +128,24 @@ def joined_literal(pc, first, cont, limit):
         start = cont
 
 
+# usages whose bytes are not characters: a group with one of them is not
+# shown as the actual value of a failure (first_argument)
+NOT_DISPLAY = re.compile(r"(?:COMP|COMPUTATIONAL)(?:-[1-6XN])?|BINARY(?:-(?:CHAR|SHORT|LONG|DOUBLE|C-LONG))?|"
+                         r"PACKED-DECIMAL|POINTER|INDEX|PROCEDURE-POINTER|FUNCTION-POINTER|NATIONAL|"
+                         r"FLOAT-(?:SHORT|LONG|EXTENDED|BINARY-\d+|DECIMAL-\d+)")
+
+
 class Target:
     def __init__(self, key):
         self.key = key              # ("PARAGRAPH", N) ("CALL", N) ("FILE", N) ("SQL", txt) ("CLOCK", "")
-        self.mocks = []             # declared mocks, in order (variant = position + 1)
-        self.mode = None            # index into CBLT-MODE if there are mocks
+        self.mocks = []             # declared mocks, in order
+        self.plain = []             # the mocks with no WHEN (variant = position + 1)
+        self.whens = []             # MOCK CALL ... WHEN variants, in the order of the suite (#79)
+        self.mode = None            # index into CBLT-MODE if there are mocks with no WHEN
+        self.when_flag = None       # index into CBLT-MODE: a WHEN variant is on in the case
         self.counters = {}          # op -> index into CBLT-HIT ("" for paragraph/CALL/SQL/CLOCK)
+        self.verify_whens = {}      # VERIFY CALL ... WHEN condition -> index into CBLT-HIT
+        self.verify_lines = {}      # VERIFY CALL ... WHEN condition -> line of its first VERIFY
         self.sites = []
 
     @property
@@ -334,6 +346,7 @@ class Generator:
         self.stub = exec_sql == "mock"
         self.sql_checks = {}        # token idx of an SQL statement -> [(test, label, origin)] of WHENEVER
         self.sql_no_mock = False    # an SQL statement jumps to CBLT-SQL-NO-MOCK
+        self.call_no_mock = False   # a CALL with WHEN variants jumps to CBLT-CALL-NO-MOCK
         self.data_names = {it.name for it in prog.data_items if it.name}
         self.w = CobolWriter(limit=72 if prog.fmt == "fixed" else 250)
         # RETURN-CODE survives Cobalto's own CALLs, and is zero at the start
@@ -366,12 +379,19 @@ class Generator:
         for m in s.mocks:
             t = self.target(target_key(m.kind, m.name))
             t.mocks.append(m)
-            m.variant = len(t.mocks)
+            if m.cond is None:
+                t.plain.append(m)
+                m.variant = len(t.plain)
+            else:
+                t.whens.append(m)
             m.target = t
         for v in s.verifies:
             t = self.target(target_key(v.kind, v.name))
             v.target = t
             v.op = "" if t.kind in ("PARAGRAPH", "CALL", "SQL", "CLOCK", "STOP") else v.kind.upper()
+            if v.cond is not None and v.cond not in t.verify_whens:
+                t.verify_whens[v.cond] = None
+                t.verify_lines[v.cond] = v.line
         # STOP RUN / GOBACK / EXIT PROGRAM of the original flow: always
         # rewritten (they end the case), whether or not there is a VERIFY STOP
         stops = [st for st in p.statements if p.body_begin is not None
@@ -464,9 +484,17 @@ class Generator:
         self.collect_guards(stops + mocked_stops)
         # modes and counters
         for t in self.targets.values():
-            if t.mocks:
+            if t.plain:
                 self.nmodes += 1
                 t.mode = self.nmodes
+            # each WHEN variant is turned on by itself, and a flag says that
+            # one of them is: a CALL that none matches then fails the case
+            for m in t.whens:
+                self.nmodes += 1
+                m.slot = self.nmodes
+            if t.whens:
+                self.nmodes += 1
+                t.when_flag = self.nmodes
             ops = {s.op for s in t.sites} if t.kind == "FILE" else {""}
             for v in self.s.verifies:
                 if v.target is t and v.op not in ops:
@@ -474,6 +502,12 @@ class Generator:
             for op in sorted(ops):
                 self.ncounters += 1
                 t.counters[op] = self.ncounters
+            for m in t.whens:
+                self.ncounters += 1
+                m.counter = self.ncounters
+            for cond in t.verify_whens:
+                self.ncounters += 1
+                t.verify_whens[cond] = self.ncounters
             for site in t.sites:
                 if t.kind != "PARAGRAPH":
                     self.sites_by_start.setdefault(site.stmt.start, []).append(site)
@@ -858,9 +892,14 @@ class Generator:
             # STOP RUN / GOBACK / EXIT PROGRAM of the original: ends the case, not the process
             self.emit_stop(o, indent, stop_status(p, st))
             return
+        if tgt.verify_whens:
+            self.emit_verify_whens(tgt, indent)
         if not tgt.mocks:
             # VERIFY only: count and copy the statement as is
             self.emit_range(st.start, st.end, indent=indent, skip=st.start)
+            return
+        if tgt.whens:
+            self.emit_when_site(tgt, site, st, c, indent)
             return
         w.b(f"EVALUATE CBLT-MODE({tgt.mode})", o, indent)
         for m in tgt.mocks:
@@ -871,6 +910,134 @@ class Generator:
         w.b("WHEN OTHER", o, indent)
         self.emit_original(st, indent + 4)
         w.b("END-EVALUATE", o, indent)
+
+    def condition(self, head, cond, origin, indent):
+        """head (a list of words) and then (cond), a WHEN condition of the
+        suite, split by token within the columns of the copy, as the
+        statements of the program are. The origin is the line of the suite,
+        so a compile error in the condition points at the .cblt."""
+        self.emit_pieces(AREA_B + " " * indent, head + ["("] + condition_tokens(cond) + [")"], origin)
+
+    def emit_verify_whens(self, tgt, indent):
+        """VERIFY CALL ... WHEN: each condition counts the calls in which it
+        holds, before any mock runs, whether or not a mock answers them."""
+        w = self.w
+        for cond, k in tgt.verify_whens.items():
+            o = (self.s.file, tgt.verify_lines[cond])
+            self.condition(["IF"], cond, o, indent)
+            self.emit_hit(k, o, indent + 4)
+            w.b("END-IF", o, indent)
+
+    def emit_when_site(self, tgt, site, st, c, indent):
+        """A CALL with MOCK CALL ... WHEN variants (#79). The variants that
+        are on are tried in the order of the suite, and the first whose
+        condition holds answers the call, with its own CBLT-CALL-COUNT. A
+        MOCK CALL with no WHEN that is on answers the calls that none of
+        them matched. With none, the call fails the case and ends it, as an
+        SQL statement with no mock does (CBLT-W314)."""
+        w = self.w
+        o = self.origin(st.line)
+        w.b("EVALUATE TRUE", o, indent)
+        for m in tgt.whens:
+            mo = (self.s.file, m.line)
+            self.condition(["WHEN", f"CBLT-MODE({m.slot})", "=", "1", "AND"], m.cond, mo, indent)
+            self.emit_hit(m.counter, mo, indent + 4)
+            self.emit_call_answer(m, st, m.counter, indent + 4)
+        for m in tgt.plain:
+            w.b(f"WHEN CBLT-MODE({tgt.mode}) = {m.variant}", o, indent)
+            self.emit_variant(m, site, st, c, indent + 4)
+        w.b(f"WHEN CBLT-MODE({tgt.when_flag}) = 1", o, indent)
+        self.emit_call_no_mock(st, indent + 4)
+        w.b("WHEN OTHER", o, indent)
+        self.emit_original(st, indent + 4)
+        w.b("END-EVALUATE", o, indent)
+
+    def first_argument(self, st):
+        """The first argument of a CALL, when it is a data name that a MOVE
+        to an alphanumeric field takes in every dialect: a group, or an item
+        with a picture of only X and A. None otherwise (a literal, BY VALUE,
+        ADDRESS OF, a qualified or subscripted name, a numeric item)."""
+        p = self.p
+        j = next((k for k in range(st.start, st.end) if p.up(k) == "USING"), None)
+        if j is None:
+            return None
+        j += 1
+        while j < st.end and p.up(j) in ("BY", "REFERENCE", "CONTENT"):
+            j += 1
+        if j >= st.end or p.kind(j) != "word" or p.up(j) in ("VALUE", "ADDRESS", "LENGTH", "OMITTED"):
+            return None
+        if j + 1 < st.end and p.up(j + 1) in ("OF", "IN", "("):
+            return None
+        name = p.up(j)
+        items = [it for it in p.data_items if it.name == name]
+        if len(items) != 1 or items[0].level in (66, 88):
+            return None
+        first = p.data_items.index(items[0])
+        pics, _ = self.declaration(items[0])
+        if pics:
+            return name if re.fullmatch(r"(?:[XA](?:\(\d+\))?)+", pics[0]) else None
+        # a group: only when every item in it is DISPLAY, since a binary or
+        # packed byte can be a line end that splits the results record
+        level = 1 if items[0].level == 77 else items[0].level
+        for it in p.data_items[first:]:
+            if it is not items[0] and (it.level <= level or it.level in (66, 77)):
+                break
+            if it.level == 88:
+                continue
+            pics, words = self.declaration(it)
+            if any(NOT_DISPLAY.fullmatch(wd) for wd in words) or any(re.search(r"[N1EU]", pc) for pc in pics):
+                return None
+        return name
+
+    def declaration(self, item):
+        """(its pictures, its other words), up to the period of the entry of
+        a data item."""
+        p = self.p
+        k, pics, words = item.tok, [], []
+        while k < len(p.tokens) and p.up(k) != ".":
+            (pics if p.kind(k) == "pic" else words).append(p.tokens[k].text.upper() if p.kind(k) == "pic"
+                                                          else p.up(k))
+            k += 1
+        return pics, words
+
+    def emit_call_no_mock(self, st, indent):
+        """A CALL that matched none of the WHEN variants that are on: a
+        failed assert that says where, with the start of the first argument
+        (or the CALL) as its actual value, and the case ends there (GO TO
+        CBLT-CALL-NO-MOCK, like CBLT-SQL-NO-MOCK)."""
+        w = self.w
+        o = self.origin(st.line)
+        w.move_literal(cut(f"{CALL_NO_MOCK_MESSAGE}{os.path.basename(o[0])}:{o[1]}", 60), "CBLT-MSG", o, indent)
+        w.move_literal(CALL_NO_MOCK_EXPECTED, "CBLT-EXP", o, indent)
+        arg = self.first_argument(st)
+        if arg:
+            # only its first 60 bytes, where a dispatcher keeps the code
+            # that chose the call: a whole record would bury it
+            w.b("MOVE SPACES TO CBLT-ACT", o, indent)
+            w.b(f"MOVE {arg} TO CBLT-ACT(1:60)", o, indent)
+        else:
+            txt, _ = self.p.call_target(st)
+            w.move_literal(cut(f"CALL {txt}", 60), "CBLT-ACT", o, indent)
+        w.b("GO TO CBLT-CALL-NO-MOCK", o, indent)
+        self.call_no_mock = True
+
+    def emit_call_answer(self, m, st, counter, ind):
+        """What a MOCK CALL block does in place of the CALL: CBLT-CALL-COUNT,
+        the block, and the NOT ON EXCEPTION of the CALL, which does not run
+        when the block ended the program (#81)."""
+        w = self.w
+        o = (self.s.file, m.line)
+        w.b(f"MOVE CBLT-HIT({counter}) TO CBLT-CALL-COUNT", o, ind)
+        self.emit_dsl_body(m.body, m.line, ind, stops=True)
+        phrase = ("NOT ON EXCEPTION", "NOT ON OVERFLOW")
+        rng = self.phrase_body(st, phrase)
+        if mock_has_stop(m) and rng and rng[1] > rng[0]:
+            # a CALL that did not return has no NOT ON EXCEPTION to run
+            w.b("IF CBLT-NOT-STOPPED", o, ind)
+            self.emit_phrase_body(st, phrase, ind + 4)
+            w.b("END-IF", o, ind)
+        else:
+            self.emit_phrase_body(st, phrase, ind)
 
     def emit_stop(self, o, indent, status=None):
         """A stop of the program, after its hit is counted: it ends the
@@ -901,17 +1068,7 @@ class Generator:
         o = (self.s.file, m.line)
         kind = tgt.kind
         if kind == "CALL":
-            w.b(f"MOVE CBLT-HIT({counter}) TO CBLT-CALL-COUNT", o, ind)
-            self.emit_dsl_body(m.body, m.line, ind, stops=True)
-            phrase = ("NOT ON EXCEPTION", "NOT ON OVERFLOW")
-            rng = self.phrase_body(st, phrase)
-            if mock_has_stop(m) and rng and rng[1] > rng[0]:
-                # a CALL that did not return has no NOT ON EXCEPTION to run
-                w.b("IF CBLT-NOT-STOPPED", o, ind)
-                self.emit_phrase_body(st, phrase, ind + 4)
-                w.b("END-IF", o, ind)
-            else:
-                self.emit_phrase_body(st, phrase, ind)
+            self.emit_call_answer(m, st, counter, ind)
             return
         if kind == "CLOCK":
             w.b(f"MOVE {m.clock[site.op]} TO {site.details['target']}", o, ind)
@@ -1076,12 +1233,16 @@ class Generator:
 
     # ------------------------------------------------------ tests
     def emit_mock_activation(self, m, origin):
-        self.w.b(f"MOVE {m.variant} TO CBLT-MODE({m.target.mode})", origin)
+        if m.cond is None:
+            self.w.b(f"MOVE {m.variant} TO CBLT-MODE({m.target.mode})", origin)
+            return
+        self.w.b(f"MOVE 1 TO CBLT-MODE({m.slot})", origin)
+        self.w.b(f"MOVE 1 TO CBLT-MODE({m.target.when_flag})", origin)
 
     def emit_verify(self, v, origin, text):
         w = self.w
         t = v.target
-        c = t.counters[v.op]
+        c = t.verify_whens[v.cond] if v.cond is not None else t.counters[v.op]
         w.move_literal(cut("VERIFY " + text.strip(), 60), "CBLT-MSG", origin)
         n = v.count
         if v.mode == "exact":
@@ -1269,6 +1430,13 @@ class Generator:
         lib_call(w, 'CALL "CBLTEQ" USING CBLT-CTX', None)
         w.b("ADD 1 TO CBLT-CASE-NR")
         w.b("GO TO CBLT-DISPATCH.")
+        if self.call_no_mock:
+            w.a("CBLT-CALL-NO-MOCK.")
+            w.comment("CBLT: a CALL matched none of the MOCK CALL ... WHEN of the")
+            w.comment("case, and no MOCK CALL without WHEN: the case fails and ends")
+            lib_call(w, 'CALL "CBLTEQ" USING CBLT-CTX', None)
+            w.b("ADD 1 TO CBLT-CASE-NR")
+            w.b("GO TO CBLT-DISPATCH.")
         if self.sql_no_mock:
             w.a("CBLT-SQL-NO-MOCK.")
             w.comment("CBLT: an SQL statement was reached with no MOCK SQL and no")

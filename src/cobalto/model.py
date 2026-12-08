@@ -45,3 +45,9 @@ class Generated:
 # recognizes them (CBLT-W310).
 SQL_NO_MOCK_EXPECTED = "a MOCK SQL for this statement"
 SQL_NO_MOCK_MESSAGE = "SQL without a MOCK at "
+# The same for a CALL that matches none of the MOCK CALL ... WHEN variants
+# of its test case, with no MOCK CALL without WHEN to answer it (#79): the
+# actual value is the start of the first argument of the CALL, or the CALL
+# itself (CBLT-W314).
+CALL_NO_MOCK_EXPECTED = "a MOCK CALL WHEN for this call"
+CALL_NO_MOCK_MESSAGE = "CALL with no matching WHEN at "

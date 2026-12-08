@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 from typing import NamedTuple, Optional
 
-from .cobolgen import AREA_B, CobolWriter, cut
+from .cobolgen import AREA_B, CobolWriter, cut, width
 from .cobparse import fixed_columns
 from .messages import CobaltoError
 
@@ -48,6 +48,15 @@ SUITE_STOP = re.compile(r"(?<![A-Za-z0-9-])(GOBACK|EXIT\s+PROGRAM|STOP\s+RUN)(?!
 # statement never ends the program, so the other blocks cannot.
 STOP_MOCK_KINDS = ("CALL", "PARAGRAPH")
 MOCK_STOP_LINE = re.compile(r"^\s*STOP\s+RUN\s*\.?\s*$", re.I)
+# MOCK CALL 'PROG' WHEN condition and VERIFY CALL 'PROG' WHEN condition: a
+# COBOL condition on the fields of the program, checked at the CALL, for a
+# program that is called with a function or activity code (#79)
+WHEN_WORD = re.compile(r"(?<![A-Za-z0-9-])WHEN(?![A-Za-z0-9-])", re.I)
+COUNT_FORM = re.compile(r"^(?P<head>.*?)\s*(?P<tail>(?:NEVER\s+HAPPENED|HAPPENED\s+(?:ONCE|\d+\s+TIMES?"
+                        r"|AT\s+LEAST\s+\d+\s+TIMES?|(?:NO\s+MORE\s+THAN|AT\s+MOST)\s+\d+\s+TIMES?)))\s*$",
+                        re.I | re.S)
+# a token of a condition: a literal, with its prefix, is never split
+COND_TOKEN = re.compile(r"""(?:[^\s()'"]*(?:'(?:[^']|'')*'|"(?:[^"]|"")*"))+[^\s()'"]*|[()]|[^\s()'"]+""")
 
 
 class DslError(CobaltoError):
@@ -78,8 +87,11 @@ class Mock:
     ops: dict = field(default_factory=dict)     # FILE mock: operation -> statements
     clock: dict = field(default_factory=dict)   # CLOCK mock: what is read -> literal
     op: Optional[str] = None    # FILE mock: the ON block being read by the parser
+    cond: Optional[str] = None  # MOCK CALL ... WHEN condition: the condition, as written
     target: object = None       # set by the in-program generator: what it replaces
     variant: int = 0            # set by the in-program generator: its position on that target
+    slot: int = 0               # set by the in-program generator: CBLT-MODE of a WHEN variant
+    counter: int = 0            # set by the in-program generator: CBLT-HIT of a WHEN variant
 
 
 @dataclass
@@ -91,6 +103,7 @@ class Verify:
     count: int
     line: int
     text: str
+    cond: Optional[str] = None  # VERIFY CALL ... WHEN condition: the condition, as written
     op: str = ""                # set by the in-program generator: the counted operation
     target: object = None       # set by the in-program generator
 
@@ -123,7 +136,42 @@ class Suite:
     runs: list = field(default_factory=list)        # lines with RUN [USING ...] (in-program only)
 
 
-def parse_verify(n, rest):
+def split_when(text):
+    """(what comes before WHEN, the condition after it or None): the first
+    WHEN outside the literals of text. The condition keeps its text as
+    written, literals included."""
+    masked = QUOTED.sub(lambda m: "x" * len(m.group(0)), text)
+    m = WHEN_WORD.search(masked)
+    if m is None:
+        return text.strip(), None
+    return text[:m.start()].strip(), text[m.end():].strip()
+
+
+def condition_tokens(cond):
+    """The tokens of a WHEN condition, for the generated COBOL to split it
+    across lines: a literal is one token, with its prefix if it has one."""
+    return COND_TOKEN.findall(cond)
+
+
+def check_when(n, kind, cond, line, what):
+    """CBLT-E200 for a WHEN that the suite language does not take."""
+    if cond is None:
+        return
+    if kind != "CALL":
+        raise DslError(n, f"{what} {kind} takes no WHEN: only MOCK CALL and VERIFY CALL do, to tell apart the "
+                          "calls to one program by the value of its arguments")
+    if not cond:
+        raise DslError(n, f"{what} CALL ... WHEN needs a condition, such as WHEN CTL-ACTIVITY = 0101")
+    if width(line) > 72:
+        raise DslError(n, f"{what} CALL ... WHEN goes past column 72, counted in bytes: the condition is COBOL "
+                          "and goes on the line of its " + what)
+    # a quote left once the closed literals are masked opens one that does
+    # not close: "O'NEIL" is a closed literal with a quote in it
+    if re.search("['\"]", QUOTED.sub("", cond)):
+        raise DslError(n, f"{what} CALL ... WHEN: a literal of the condition is not closed on its line")
+
+
+def parse_verify(n, rest, line=""):
     toks = rest.split()
     if not toks or toks[0].upper() not in VERIFY_KINDS:
         raise DslError(n, "VERIFY needs PARAGRAPH, CALL, READ, WRITE, REWRITE, DELETE, START, OPEN, CLOSE, SQL, CLOCK or STOP")
@@ -133,10 +181,18 @@ def parse_verify(n, rest):
     if quoted:
         # a literal can hold spaces: VERIFY SQL 'UPDATE ACCOUNT' ...
         name, after = quoted.group(1), quoted.group(2)
-    elif len(toks) > 1 and not (kind in NO_NAME_KINDS and toks[1].upper() in ("NEVER", "HAPPENED")):
-        name, after = toks[1], " ".join(toks[2:])
+    elif len(toks) > 1 and not (kind in NO_NAME_KINDS and toks[1].upper() in ("NEVER", "HAPPENED", "WHEN")):
+        # the rest keeps its text: a WHEN condition can have a literal with spaces
+        name, after = toks[1], after[len(toks[1]):]
     if name is None and kind not in NO_NAME_KINDS:
         raise DslError(n, f"VERIFY {kind} needs a name")
+    cond = None
+    head, when = split_when(after)
+    if when is not None and not head:
+        counted = COUNT_FORM.match(when)
+        cond, after = (counted.group("head"), counted.group("tail")) if counted else (when, "")
+        check_when(n, kind, cond.strip(), line, "VERIFY")
+        cond = cond.strip()
     tail = " ".join(after.split()).upper()
     pats = [(r"^NEVER HAPPENED$", "exact", 0), (r"^HAPPENED ONCE$", "exact", 1),
             (r"^HAPPENED (\d+) TIMES?$", "exact", None),
@@ -149,7 +205,7 @@ def parse_verify(n, rest):
             if count > MAX_VERIFY_COUNT:
                 raise DslError(n, f"VERIFY: the count {count} is above {MAX_VERIFY_COUNT}, "
                                   "the largest count a VERIFY can check")
-            return Verify(kind=kind, name=name or "", mode=mode, line=n, text=rest, count=count)
+            return Verify(kind=kind, name=name or "", mode=mode, line=n, text=rest, count=count, cond=cond)
     raise DslError(n, "VERIFY: expected NEVER HAPPENED, HAPPENED ONCE, HAPPENED n TIMES, "
                       "HAPPENED AT LEAST n TIMES or HAPPENED NO MORE THAN n TIMES")
 
@@ -211,16 +267,23 @@ def parse_dsl(path):
                 if not mm:
                     raise DslError(n, "MOCK needs PARAGRAPH name, CALL 'PROG', FILE name, SQL ['text'] or CLOCK")
                 kind, name = mm.group(1).upper(), (mm.group(2) or "").strip()
+                # an SQL text without quotes is SQL, which has a WHEN of its
+                # own (CASE WHEN): only a quoted one can be followed by a WHEN
+                if kind == "CLOCK" or (kind == "SQL" and not name.startswith(("'", '"'))):
+                    cond = None
+                else:
+                    name, cond = split_when(name)
                 if kind in ("PARAGRAPH", "CALL", "FILE") and not name:
                     raise DslError(n, f"MOCK {kind} needs a name")
-                mock = Mock(kind=kind, name=name, line=n, where=state)
+                check_when(n, kind, cond, line, "MOCK")
+                mock = Mock(kind=kind, name=name, line=n, where=state, cond=cond)
                 s.mocks.append(mock)
                 (cur.stmts if state == "case" else s.before).append(Stmt(n, "MOCK", mock))
                 continue
             if kw == "VERIFY":
                 if state != "case":
                     raise DslError(n, "VERIFY outside a TESTCASE")
-                v = parse_verify(n, rest)
+                v = parse_verify(n, rest, line)
                 s.verifies.append(v)
                 cur.stmts.append(Stmt(n, "VERIFY", v))
                 continue
@@ -382,7 +445,9 @@ def suite_uses_return_code(s):
         stmts.extend(m.body)
         for body in m.ops.values():
             stmts.extend(body)
-    return any(isinstance(text, str) and mentions_return_code(text) for _, _, text in stmts)
+    conds = [m.cond for m in s.mocks if m.cond] + [v.cond for v in s.verifies if v.cond]
+    return any(isinstance(text, str) and mentions_return_code(text) for _, _, text in stmts) or \
+        any(mentions_return_code(c) for c in conds)
 
 
 def lib_call(w, text, origin, indent=0):
