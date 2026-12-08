@@ -722,6 +722,11 @@ class Program:
         self.nested = False          # there is another PROGRAM-ID after the body
         self.paragraphs = []
         self.statements = []
+        # the sections, paragraphs and statements of the DECLARATIVES, apart
+        # from those of the body: coverage, the paragraphs a suite names and
+        # the entry of the program read only the body
+        self.decl_paragraphs = []
+        self.decl_statements = []
         self.has_sections = False
         self._analyze()
 
@@ -876,6 +881,7 @@ class Program:
             j = i + 2
             while j < end and not (self.up(j) == "END" and self.up(j + 1) == "DECLARATIVES"):
                 j += 1
+            self._parse_declaratives(i + 2, j)
             j += 2
             if self.up(j) == ".":
                 j += 1
@@ -917,6 +923,49 @@ class Program:
             i = j
         self._close(cur, end)
         self.statements.sort(key=lambda s: s.start)
+
+    def _parse_declaratives(self, start, end):
+        """The sections, paragraphs and statements of the DECLARATIVES, the
+        tokens [start, end), into decl_paragraphs and decl_statements. A
+        section is a paragraph too, up to its first paragraph, as in the body.
+        The USE sentence of a section is not a statement: it says when the
+        runtime runs the section, so it is skipped."""
+        mark = len(self.statements)
+        i, cur, section = start, None, None
+        while i < end:
+            u = self.up(i)
+            if u == ".":
+                i += 1
+                continue
+            at_sentence = i == start or self.up(i - 1) == "."
+            if self.kind(i) in ("word", "num") and u not in VERBS and at_sentence:
+                if self.up(i + 1) == "SECTION":
+                    j = i + 2
+                    while j < end and self.up(j) != ".":
+                        j += 1
+                    self._close(cur, i)
+                    section = u
+                    cur = Paragraph(u, u, True, i)
+                    cur.body_start, cur.line = j + 1, self.tokens[i].line
+                    self.decl_paragraphs.append(cur)
+                    i = j + 1
+                    continue
+                if self.up(i + 1) == ".":
+                    self._close(cur, i)
+                    cur = Paragraph(u, section, False, i)
+                    cur.body_start, cur.line = i + 2, self.tokens[i].line
+                    self.decl_paragraphs.append(cur)
+                    i += 2
+                    continue
+            if u == "USE" and at_sentence:
+                while i < end and self.up(i) != ".":
+                    i += 1
+                continue
+            j = self._parse_stmt(i, 0)
+            i = j if j > i else i + 1
+        self._close(cur, end)
+        self.decl_statements = sorted(self.statements[mark:], key=lambda st: st.start)
+        del self.statements[mark:]
 
     def _close(self, para, idx):
         if para is not None:

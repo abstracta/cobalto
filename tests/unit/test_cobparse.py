@@ -653,6 +653,49 @@ class ProcedureHeaderTest(TempDirTestCase):
         self.assertEqual(prog.tokens[prog.body_begin].text, "MAIN-PARA")
 
 
+    def test_the_sections_paragraphs_and_statements_of_the_declaratives_are_kept_apart(self):
+        # the copy rewrites their stops (#85), and nothing else reads them
+        prog, src = self.parse("""
+            IDENTIFICATION DIVISION.
+            PROGRAM-ID. DECL.
+            ENVIRONMENT DIVISION.
+            INPUT-OUTPUT SECTION.
+            FILE-CONTROL.
+                SELECT IN-FILE ASSIGN TO "in.dat".
+            DATA DIVISION.
+            FILE SECTION.
+            FD  IN-FILE.
+            01  IN-REC                    PIC X(20).
+            PROCEDURE DIVISION.
+            DECLARATIVES.
+            IO-ERROR SECTION.
+                USE AFTER STANDARD ERROR PROCEDURE ON INPUT.
+                DISPLAY "input error".
+            IO-ERROR-PARA.
+                IF IN-REC = SPACES
+                    GOBACK
+                END-IF
+                DISPLAY "goes on".
+            END DECLARATIVES.
+            MAIN-PARA.
+                OPEN INPUT IN-FILE
+                GOBACK.
+        """)
+        self.assertEqual([(pg.name, pg.is_section, pg.section) for pg in prog.decl_paragraphs],
+                         [("IO-ERROR", True, "IO-ERROR"), ("IO-ERROR-PARA", False, "IO-ERROR")])
+        goback = [n for n, ln in enumerate(src.splitlines(), 1) if ln.strip() == "GOBACK"]
+        self.assertEqual(len(goback), 1)
+        self.assertEqual([(st.verb, st.line) for st in prog.decl_statements],
+                         [("DISPLAY", line_of(src, 'DISPLAY "input error"')), ("IF", line_of(src, "IF IN-REC")),
+                          ("GOBACK", goback[0]), ("DISPLAY", line_of(src, 'DISPLAY "goes on"'))])
+        section, para = prog.decl_paragraphs
+        self.assertEqual((section.body_end, para.header), (para.header, para.header))
+        self.assertEqual(prog.tokens[para.body_end].text.upper(), "END")
+        # the body is as it was
+        self.assertEqual(names(prog.paragraphs), ["MAIN-PARA"])
+        self.assertEqual(verbs(prog), ["OPEN", "GOBACK"])
+
+
 class ParagraphTest(TempDirTestCase):
     def test_paragraph_runs_from_its_header_to_its_last_statement(self):
         prog, src = self.parse_body("""
