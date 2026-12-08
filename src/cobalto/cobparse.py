@@ -307,6 +307,20 @@ def in_literal(text):
     return quote is not None
 
 
+def without_comment(code):
+    """The code of a line without its inline comment: what is written before
+    the first *> that is not inside a literal."""
+    quote = None
+    for i, c in enumerate(code):
+        if quote is None and c in "'\"":
+            quote = c
+        elif c == quote:
+            quote = None
+        elif quote is None and code.startswith("*>", i):
+            return code[:i]
+    return code
+
+
 # the word COPY whole: COPY-RECORD is a name, not a COPY statement
 COPY_WORD = r"COPY(?![A-Za-z0-9-])"
 
@@ -403,7 +417,7 @@ def has_exec_sql(path):
     for r in raw:
         kind, c, _ = classify(r, fmt)
         if kind in ("code", "cont"):
-            code.append(c.split("*>")[0] if "*>" in c and not in_literal(c[:c.index("*>")]) else c)
+            code.append(without_comment(c))
     text = re.sub(r"""'(?:[^']|'')*'|"(?:[^"]|"")*\"""", " ", " ".join(code))
     return re.search(r"(?<![A-Za-z0-9-])EXEC\s+SQL" + _NAME_END, text, re.I) is not None
 
@@ -475,14 +489,15 @@ def load_lines(path, copy_dirs=None, fmt=None, _depth=0, _reps=None, sql_stub=Fa
             sp = split_copy_stmt(code)
             if sp:
                 before, copy_text = sp
-                # join lines up to the period that closes the COPY
+                # join lines up to the period that closes the COPY; a
+                # comment after *> on any of them is not part of it
                 j = i
-                full = copy_text
-                while not re.search(r"\.\s*$", full.split("*>")[0]) and j + 1 < len(raw):
+                full = without_comment(copy_text)
+                while not re.search(r"\.\s*$", full) and j + 1 < len(raw):
                     j += 1
                     k2, c2, _ = classify(raw[j], fmt)
                     if k2 == "code":
-                        full += " " + c2.strip()
+                        full += " " + without_comment(c2).strip()
                 name, reps = parse_copy_clause(full)
                 if before.strip():
                     pre = text[:col - 1] + before.rstrip()

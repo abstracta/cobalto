@@ -1638,6 +1638,49 @@ class CopyTest(TempDirTestCase):
         prog, _ = self.parse(self.program_with("    COPY ITEMS\n        REPLACING ==:TAG:==\n        BY ==WS==."))
         self.assertEqual(self.item_names(prog), ["WS-ITEM", "WS-CODE", "WS-QTY", "WS-LAST"])
 
+    def test_comment_on_the_first_line_of_a_copy_statement_is_not_part_of_it(self):
+        self.write("ITEMS.cpy", fixed(self.ITEMS))
+        prog, _ = self.parse(self.program_with(
+            "    COPY ITEMS              *> the items\n        REPLACING ==:TAG:== BY ==WS==."))
+        self.assertEqual(self.item_names(prog), ["WS-ITEM", "WS-CODE", "WS-QTY", "WS-LAST"])
+        self.assertTrue(prog.paragraphs)
+
+    def test_comment_after_the_period_of_a_copy_statement_is_not_part_of_it(self):
+        self.write("ITEMS.cpy", fixed("""
+            05  OLD-NAME              PIC X(4).
+        """))
+        prog, _ = self.parse(self.program_with("    COPY ITEMS REPLACING OLD-NAME BY NEW-NAME. *> renamed"))
+        self.assertEqual(self.item_names(prog), ["WS-ITEM", "NEW-NAME", "WS-LAST"])
+        self.assertTrue(any(ln.code.split() == ["05", "NEW-NAME", "PIC", "X(4)."] for ln in prog.lines))
+
+    def test_replacing_written_in_a_comment_is_not_applied(self):
+        self.write("ITEMS.cpy", fixed("""
+            05  OLD-NAME              PIC X(4).
+        """))
+        prog, _ = self.parse(self.program_with("    COPY ITEMS.   *> REPLACING OLD-NAME BY NEW-NAME."))
+        self.assertEqual(self.item_names(prog), ["WS-ITEM", "OLD-NAME", "WS-LAST"])
+
+    def test_comment_between_the_pairs_of_a_replacing_is_not_part_of_it(self):
+        self.write("ITEMS.cpy", fixed("""
+            05  :TAG:-CODE            PIC X(4).
+            05  OLD-NAME              PIC X(4).
+        """))
+        prog, _ = self.parse(self.program_with(
+            "    COPY ITEMS REPLACING ==:TAG:== BY ==WS==  *> OTHER BY THIS.\n        OLD-NAME BY NEW-NAME."))
+        self.assertEqual(self.item_names(prog), ["WS-ITEM", "WS-CODE", "NEW-NAME", "WS-LAST"])
+
+    def test_the_comment_mark_inside_a_literal_of_a_replacing_is_kept(self):
+        self.write("ITEMS.cpy", fixed("""
+            05  WS-MARK               PIC X(2) VALUE 'XX'.
+        """))
+        prog, _ = self.parse(self.program_with("    COPY ITEMS REPLACING =='XX'== BY =='*>'==.  *> the mark"))
+        self.assertTrue(any(ln.code.split()[-2:] == ["VALUE", "'*>'."] for ln in prog.lines))
+
+    def test_without_comment_cuts_at_the_first_mark_outside_a_literal(self):
+        self.assertEqual(cobparse.without_comment("COPY A. *> one *> two"), "COPY A. ")
+        self.assertEqual(cobparse.without_comment("DISPLAY '*>' \"*>\" *> said"), "DISPLAY '*>' \"*>\" ")
+        self.assertEqual(cobparse.without_comment("MOVE 1 TO WS-A"), "MOVE 1 TO WS-A")
+
     def test_text_before_copy_on_the_same_line_is_kept(self):
         self.write("ITEMS.cpy", fixed("""
             05  ITEM-CODE             PIC X(4).
