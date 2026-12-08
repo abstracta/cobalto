@@ -18,7 +18,7 @@ Contents: [Structure](#structure) · [Assertions](#assertions) · [Two suite mod
 
 Columns: keywords in column 8, the COBOL of the cases from column 12, nothing after column 72, an asterisk in column 7 for comments. The statements inside `TESTCASE`, `BEFORE-EACH`, `AFTER-EACH` and `MOCK` take no final period. The `WORKING-STORAGE` declarations do take a period, as in any program.
 
-The COBOL of a suite cannot contain `GOBACK`, `EXIT PROGRAM` or `STOP RUN`, in any block: the suite is a program that Cobalto's driver calls, and the statement would return from it before the test cases after it ran (`CBLT-E200`). A `COPY` in a suite is not read, so a stop inside a copybook gets through the check; the run then ends the suite early, as an error with `CBLT-W313`.
+The COBOL of a suite cannot contain `GOBACK`, `EXIT PROGRAM` or `STOP RUN`, in any block: the suite is a program that Cobalto's driver calls, and the statement would return from it before the test cases after it ran (`CBLT-E200`). The one exception is a `STOP RUN` on a line of its own in a `MOCK CALL` or `MOCK PARAGRAPH` block, which ends the program (see the `MOCK` rules below). A `COPY` in a suite is not read, so a stop inside a copybook gets through the check; the run then ends the suite early, as an error with `CBLT-W313`.
 
 ## Assertions
 
@@ -63,6 +63,7 @@ Inside `MOCK FILE` go the blocks `ON READ`, `ON READ AT END`, `ON WRITE`, `ON RE
 - In `ON WRITE` the record already has the `FROM` applied; copy it to a `T-*` field to check it afterwards. `CBLT-WRITE-COUNT` counts the writes.
 - Inside a `MOCK CALL`, `CBLT-CALL-COUNT` is 1 on the first call of the case to that program, 2 on the second, and so on.
 - `EXPECT` is allowed inside a `MOCK`, for example to check the parameters a `CALL` receives.
+- A routine that does not return (an abend routine, the abend or end activity of a dispatcher) gets a `STOP RUN` on a line of its own in its `MOCK CALL` block, usually inside an `IF` on the activity; an abend paragraph can get one in its `MOCK PARAGRAPH`. It is a stop of the program: `VERIFY STOP` counts it, `CBLT-STOPPED` is true, and a `MOVE 16 TO RETURN-CODE` before it is what `EXPECT RETURN-CODE` reads after `RUN`. After it, nothing else of the program runs when the case entered with `RUN`. No `RETURNING` or `STATUS` phrase on that line, and no `GOBACK` or `EXIT PROGRAM` in a mock (`CBLT-E200`).
 
 A `MOCK` applies only to the `TESTCASE` that declares it, or to all of them if it is in `BEFORE-EACH`. A `MOCK` in `BEFORE-EACH` that takes its data from a `T-*` table (with `OCCURS`) that each case fills avoids repeating the block in every case. When each case starts, every mock is turned off and the counters go back to zero.
 
@@ -72,7 +73,7 @@ A `MOCK` applies only to the `TESTCASE` that declares it, or to all of them if i
 
 `HAPPENED ONCE` · `HAPPENED n TIMES` · `NEVER HAPPENED` · `HAPPENED AT LEAST n TIMES` · `HAPPENED NO MORE THAN n TIMES`
 
-`VERIFY STOP` counts the `STOP RUN`, `GOBACK` and `EXIT PROGRAM` statements reached in the case. `EXPECT CBLT-STOPPED TO BE TRUE` checks the same thing.
+`VERIFY STOP` counts the `STOP RUN`, `GOBACK` and `EXIT PROGRAM` statements reached in the case, those of the program and the `STOP RUN` of a `MOCK CALL` or `MOCK PARAGRAPH` block. `EXPECT CBLT-STOPPED TO BE TRUE` checks the same thing.
 
 ## RUN: executing the original flow
 
