@@ -2513,10 +2513,9 @@ def w312(p):
 """)
 
 
-# A program whose DECLARATIVES return with GOBACK when the OPEN of its input
-# fails. The copy rewrites the stops of the program from its first paragraph
-# on, not those in DECLARATIVES, so this GOBACK returns from the copy in the
-# middle of a test case (#80).
+# A program whose DECLARATIVES end the step with GOBACK when the OPEN of its
+# input fails because the file does not exist (status 35), and go on
+# otherwise. The copy rewrites that GOBACK as any stop of the program (#85).
 DECLRET = """\
        IDENTIFICATION DIVISION.
        PROGRAM-ID. DECLRET.
@@ -2539,7 +2538,11 @@ DECLRET = """\
            USE AFTER STANDARD ERROR PROCEDURE ON IN-FILE.
        IN-ERR-PARA.
            MOVE 90 TO WS-STEP
-           GOBACK.
+           IF WS-FS = '35'
+               MOVE 16 TO RETURN-CODE
+               GOBACK
+           END-IF
+           MOVE 91 TO WS-STEP.
        END DECLARATIVES.
        MAIN SECTION.
        0000-MAIN.
@@ -2587,20 +2590,21 @@ def e200_stop(p):
 """)
 
 
-@scenario("W313", "a GOBACK in DECLARATIVES returns from the in-program copy: the suite is an error that says "
-          "where it stopped, not a pass", rc=1,
+@scenario("W313", "a GOBACK in a copybook that an in-program suite copies returns from the copy: the suite is an "
+          "error that says where it stopped, not a pass", rc=1,
           expect=("CBLT-W313: TSTDECL stopped after starting 1 of the 2 test case(s) it declares, in or after "
-                  "test case 'the declarative returns', and the rest did not run",
+                  "test case 'the copybook returns', and the rest did not run",
                   "ERROR the suite aborted before finishing",
                   "Cases: 1  Asserts: 0  Failures: 0  Skipped: 0  Errors: 1"))
 def w313(p):
     p.write("src/DECLRET.cbl", DECLRET)
+    p.write("src/LEAVE.cpy", "           GOBACK.\n")
     p.write("tests/DECLRET.cblt", """\
-       TESTSUITE TSTDECL 'GOBACK in DECLARATIVES'
+       TESTSUITE TSTDECL 'GOBACK in a copybook of the suite'
        PROGRAM DECLRET
 
-       TESTCASE 'the declarative returns'
-           PERFORM 0000-MAIN
+       TESTCASE 'the copybook returns'
+           COPY LEAVE.
            EXPECT WS-STEP TO BE NUMERIC 2
 
        TESTCASE 'never runs'
@@ -2611,21 +2615,22 @@ def w313(p):
 @scenario("W313-RUN", "the same return in a suite that also has RUN: the copy is called again and ends, instead "
           "of running its test cases again forever", rc=1, timeout=120,
           expect=("CBLT-W313: TSTDECLR stopped after starting 2 of the 4 test case(s) it declares, in or after "
-                  "test case 'PERFORM: the declarative returns', and the rest did not run",
-                  "PASS  RUN: the declarative returns  (1 asserts)",
+                  "test case 'the copybook returns', and the rest did not run",
+                  "PASS  RUN: the declarative stops the program  (1 asserts)",
                   "Cases: 2  Asserts: 1  Failures: 0  Skipped: 0  Errors: 1"))
 def w313_run(p):
     p.write("src/DECLRET.cbl", DECLRET)
+    p.write("src/LEAVE.cpy", "           GOBACK.\n")
     p.write("tests/DECLRET.cblt", """\
-       TESTSUITE TSTDECLR 'GOBACK in DECLARATIVES, with RUN'
+       TESTSUITE TSTDECLR 'GOBACK in a copybook of the suite, with RUN'
        PROGRAM DECLRET
 
-       TESTCASE 'RUN: the declarative returns'
+       TESTCASE 'RUN: the declarative stops the program'
            RUN
            EXPECT WS-STEP TO BE NUMERIC 90
 
-       TESTCASE 'PERFORM: the declarative returns'
-           PERFORM 0000-MAIN
+       TESTCASE 'the copybook returns'
+           COPY LEAVE.
            EXPECT WS-STEP TO BE NUMERIC 90
 
        IGNORE
@@ -2636,6 +2641,58 @@ def w313_run(p):
            EXPECT WS-STEP TO BE NUMERIC 90
 """)
 
+
+@scenario("STOP-DECLARATIVES", "a GOBACK in DECLARATIVES is a stop of the program: it ends the test case from RUN "
+          "and from PERFORM, and VERIFY STOP counts it", rc=0,
+          expect=("PASS  RUN: the error procedure stops the program  (3 asserts)",
+                  "PASS  RUN again: the error procedure runs again  (2 asserts)",
+                  "PASS  PERFORM: nothing runs after the failed open  (3 asserts)",
+                  "PASS  PERFORM, then RUN in the same case  (3 asserts)",
+                  "PASS  the suite goes on  (3 asserts)",
+                  "Cases: 5  Asserts: 14  Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("CBLT-W304", "CBLT-W313"))
+def stop_declaratives(p):
+    p.write("src/DECLRET.cbl", DECLRET)
+    p.write("tests/DECLRET.cblt", """\
+       TESTSUITE TSTDSTOP 'A stop in DECLARATIVES'
+       PROGRAM DECLRET
+
+       TESTCASE 'RUN: the error procedure stops the program'
+           RUN
+           EXPECT WS-STEP TO BE NUMERIC 90
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'RUN again: the error procedure runs again'
+           MOVE 0 TO WS-STEP
+           RUN
+           EXPECT WS-STEP TO BE NUMERIC 90
+           VERIFY STOP HAPPENED ONCE
+
+      *> the statements after the OPEN and after the GOBACK do not run
+       TESTCASE 'PERFORM: nothing runs after the failed open'
+           MOVE 0 TO WS-STEP
+           PERFORM 0000-MAIN
+           EXPECT WS-STEP TO BE NUMERIC 90
+           EXPECT RETURN-CODE TO BE NUMERIC 16
+           VERIFY STOP HAPPENED ONCE
+
+       TESTCASE 'PERFORM, then RUN in the same case'
+           MOVE 0 TO WS-STEP
+           PERFORM 0000-MAIN
+           EXPECT WS-STEP TO BE NUMERIC 90
+           RUN
+           EXPECT WS-STEP TO BE NUMERIC 90
+           VERIFY STOP HAPPENED 2 TIMES
+
+       TESTCASE 'the suite goes on'
+           MOCK FILE IN-FILE
+           END-MOCK
+           RUN
+           EXPECT WS-STEP TO BE NUMERIC 2
+           EXPECT RETURN-CODE TO BE NUMERIC 0
+           VERIFY STOP HAPPENED ONCE
+""")
 
 @scenario("W313-COPY", "a GOBACK in a copybook that an external suite copies: the suite is an error, not a pass",
           rc=1,

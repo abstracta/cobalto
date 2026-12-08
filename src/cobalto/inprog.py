@@ -396,6 +396,10 @@ class Generator:
         # rewritten (they end the case), whether or not there is a VERIFY STOP
         stops = [st for st in p.statements if p.body_begin is not None
                  and p.body_begin <= st.start < p.procedure_end and is_stop(p, st)]
+        # and those of the DECLARATIVES, such as the GOBACK of an I/O error
+        # procedure: a stop of the program like any other (#85)
+        decl_stops = [st for st in p.decl_statements if is_stop(p, st)]
+        stops += decl_stops
         # a MOCK CALL or MOCK PARAGRAPH with a STOP RUN of its own ends the
         # program where the mocked CALL or paragraph is: one more stop (#81)
         stopping = [m for m in s.mocks if mock_has_stop(m)]
@@ -481,7 +485,22 @@ class Generator:
         # a mocked paragraph that stops has nothing after it in its own body
         mocked_stops = [site.stmt for t in self.targets.values() if t.kind == "CALL"
                         and any(mock_has_stop(m) for m in t.mocks) for site in t.sites]
-        self.collect_guards(stops + mocked_stops)
+        # a stop in DECLARATIVES ends the program at the file statement whose
+        # error ran it, and the runtime goes back to the statement after it:
+        # every file statement is guarded as a stop. It is too when a PERFORM
+        # or a GO TO in DECLARATIVES reaches a paragraph of the body and the
+        # program has a stop, which may then run from the declarative
+        # (GnuCOBOL 3.2.0 accepts such a PERFORM with a warning in its default
+        # dialect). Guarding a file statement that no USE names costs
+        # nothing, since the guard acts only after a stop
+        body_names = {pg.name for pg in p.paragraphs}
+        to_body = [st for st in p.decl_statements if st.verb in ("PERFORM", "GO")
+                   and any(p.up(k) in body_names for k in range(st.start + 1, st.end))]
+        file_stops = []
+        if decl_stops or (to_body and (stops or stopping)):
+            file_stops = [st for st, _, _, _ in p.file_sites()]
+            file_stops += [st for st in p.statements if st.verb in ("SORT", "MERGE")]
+        self.collect_guards(stops + mocked_stops + file_stops)
         # modes and counters
         for t in self.targets.values():
             if t.plain:
@@ -556,19 +575,23 @@ class Generator:
 
     def collect_guards(self, stops):
         """After a rewritten STOP, the top-level statements that follow
-        in the same paragraph run only if it did not stop:
+        in the same paragraph, of the body or of the DECLARATIVES, run
+        only if it did not stop:
         IF CBLT-NOT-STOPPED ... END-IF. The guard is for a stop that a
         test case reaches with a PERFORM of its own: what follows in the
         paragraphs that did the PERFORM is not guarded (documented
         limit). A stop reached from RUN does not need it: it leaves the
         copy (emit_site)."""
         p = self.p
-        for para in p.paragraphs:
+        paragraphs = [(para, p.statements) for para in p.paragraphs]
+        paragraphs += [(para, p.decl_statements) for para in p.decl_paragraphs]
+        for para, statements in paragraphs:
             inside = [st for st in stops if para.body_start <= st.start < para.body_end]
             if not inside:
                 continue
             top, last_end = [], -1
-            for st in sorted(p.statements_in(para.body_start, para.body_end), key=lambda s: s.start):
+            within = [st for st in statements if st.start >= para.body_start and st.end <= para.body_end]
+            for st in sorted(within, key=lambda s: s.start):
                 if st.start >= last_end:
                     top.append(st)
                     last_end = st.end
@@ -1331,7 +1354,8 @@ class Generator:
             w.b("GO TO CBLT-RESUME-AT", None, 4)
             w.b("END-IF")
             # A later call with no RUN in progress comes back from a return
-            # that the copy does not rewrite, such as a GOBACK in DECLARATIVES.
+            # that the copy does not rewrite, such as a GOBACK in a copybook
+            # that the suite copies.
             # Starting again from the first case would repeat it forever: the
             # copy ends, and the reader of the results reports the test cases
             # that did not run (CBLT-W313).

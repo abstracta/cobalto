@@ -280,9 +280,10 @@ class StopLeavesTheCopyTest(TempDirTestCase):
         self.assertEqual(lines[at + 1], "GO TO CBLT-R-1.")
 
     def test_a_later_call_with_no_run_in_progress_ends_the_copy(self):
-        # a GOBACK the copy does not rewrite (in DECLARATIVES) returns with no
-        # RUN in progress: called again, the copy ends instead of running every
-        # case again forever, and the reader reports what did not run (#80)
+        # a GOBACK the copy does not rewrite (in a copybook the suite copies)
+        # returns with no RUN in progress: called again, the copy ends instead
+        # of running every case again forever, and the reader reports what did
+        # not run (#80)
         lines = self.generate(ABEND_PROGRAM, "RUN\nEXPECT WS-A TO BE NUMERIC 10")
         self.assertIn("05  CBLT-CASE-NR          PIC 9(3) VALUE ZERO.", lines)
         main = lines.index("CBLT-MAIN.")
@@ -567,6 +568,132 @@ TICKER_SUITE = """
         VERIFY OPEN TICK-FILE HAPPENED NO MORE THAN {max} TIMES
         VERIFY STOP HAPPENED ONCE
 """
+
+
+# An I/O error procedure that ends the step when the input does not exist
+# (status 35) and goes on otherwise. The body has no stop of its own.
+DECL_PROGRAM = """
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DECLPROG.
+    ENVIRONMENT DIVISION.
+    INPUT-OUTPUT SECTION.
+    FILE-CONTROL.
+        SELECT IN-FILE ASSIGN TO "in.dat"
+            FILE STATUS IS WS-FS.
+        SELECT OUT-FILE ASSIGN TO "out.dat".
+    DATA DIVISION.
+    FILE SECTION.
+    FD  IN-FILE.
+    01  IN-REC                    PIC X(10).
+    FD  OUT-FILE.
+    01  OUT-REC                   PIC X(10).
+    WORKING-STORAGE SECTION.
+    01  WS-FS                     PIC XX.
+    01  WS-STEP                   PIC 9(2) VALUE 0.
+    PROCEDURE DIVISION.
+    DECLARATIVES.
+    IN-ERR SECTION.
+        USE AFTER STANDARD ERROR PROCEDURE ON IN-FILE.
+    IN-ERR-PARA.
+        MOVE 90 TO WS-STEP
+        IF WS-FS = '35'
+            GOBACK
+        END-IF
+        MOVE 91 TO WS-STEP.
+    END DECLARATIVES.
+    MAIN SECTION.
+    0000-MAIN.
+        MOVE 1 TO WS-STEP
+        OPEN INPUT IN-FILE
+        MOVE 2 TO WS-STEP
+        PERFORM 1000-WRITE
+        CLOSE IN-FILE.
+    1000-WRITE.
+        OPEN OUTPUT OUT-FILE
+        WRITE OUT-REC FROM IN-REC
+        MOVE 3 TO WS-STEP.
+"""
+
+
+class DeclarativesStopTest(TempDirTestCase):
+    """A stop in DECLARATIVES is a stop of the program, as any other: it
+    is counted, ends the test case, and the statements after it and after
+    the file statement whose error ran it do not run (#85)."""
+
+    def generate(self, *cases, program=DECL_PROGRAM):
+        prog_path, self.source = self.write_cobol(program, "DECLPROG.cbl")
+        self.suite_path = self.write("SUITE.cblt", fixed(cases_text("DECLPROG", *cases)))
+        self.writer, _ = inprog.generate(parse_dsl(self.suite_path), prog_path, [])
+        return [ln.strip() for ln in self.writer.lines]
+
+    def declaratives(self, lines):
+        return lines[lines.index("DECLARATIVES."):lines.index("END DECLARATIVES.") + 1]
+
+    def after(self, lines, statement, n):
+        i = lines.index(statement)
+        return lines[i + 1:i + 1 + n]
+
+    def test_the_stop_is_rewritten_and_leaves_the_copy_from_run(self):
+        lines = self.generate("RUN\nVERIFY STOP HAPPENED ONCE")
+        self.assertTrue(self.writer.resumable)
+        decl = self.declaratives(lines)
+        self.assertNotIn("GOBACK", decl)
+        hit = next(ln for ln in decl if ln.startswith("ADD 1 TO CBLT-HIT("))
+        self.assertEqual(self.after(decl, hit, 6), ["ON SIZE ERROR CONTINUE", "END-ADD", "SET CBLT-STOPPED TO TRUE",
+                                                    "IF CBLT-RESUME NOT = ZERO", "EXIT PROGRAM", "END-IF"])
+        counter = re.match(r"ADD 1 TO (CBLT-HIT\(\d+\))", hit).group(1)
+        self.assertIn(f"MOVE {counter} TO CBLT-ACT-NUM", lines)
+
+    def test_each_kind_of_stop_in_the_declaratives_is_rewritten(self):
+        for stop, status in (("STOP RUN", None), ("STOP RUN RETURNING 16", "MOVE 16 TO RETURN-CODE"),
+                             ("EXIT PROGRAM", None)):
+            with self.subTest(stop=stop):
+                program = DECL_PROGRAM.replace("            GOBACK\n", f"            {stop}\n")
+                decl = self.declaratives(self.generate("RUN\nEXPECT RETURN-CODE TO BE NUMERIC 16", program=program))
+                self.assertFalse([ln for ln in decl if ln.startswith(("STOP RUN", "EXIT PROGRAM"))
+                                  and ln != "EXIT PROGRAM"], decl)
+                self.assertIn("SET CBLT-STOPPED TO TRUE", decl)
+                self.assertIn("MOVE RETURN-CODE TO CBLT-RC-STOP", decl)
+                if status:
+                    self.assertIn(status, decl)
+                # the only EXIT PROGRAM left is the one that leaves the copy from RUN
+                self.assertEqual(decl.count("EXIT PROGRAM"), 1)
+
+    def test_a_perform_of_the_body_from_the_declaratives_guards_the_file_statements(self):
+        # a declarative that reaches a paragraph of the body, which stops:
+        # the runtime goes back after the OPEN, which is guarded as a stop
+        for verb in ("PERFORM", "GO TO"):
+            with self.subTest(verb=verb):
+                program = DECL_PROGRAM.replace("            GOBACK\n", f"            {verb} 9000-END\n") + (
+                    "    9000-END.\n"
+                    "        GOBACK.\n")
+                lines = self.generate("PERFORM 0000-MAIN", program=program)
+                self.assertEqual(self.after(lines, "OPEN INPUT IN-FILE", 2),
+                                 ["IF CBLT-NOT-STOPPED", "MOVE 2 TO WS-STEP"])
+        # with no stop in the program, a PERFORM of the body guards nothing
+        program = DECL_PROGRAM.replace("            GOBACK\n", "            PERFORM 1000-WRITE\n")
+        self.assertNotIn("IF CBLT-NOT-STOPPED", self.generate("PERFORM 0000-MAIN", program=program))
+
+    def test_what_follows_the_stop_in_its_paragraph_is_guarded(self):
+        decl = self.declaratives(self.generate("PERFORM 0000-MAIN"))
+        self.assertEqual(decl[-5:], ["END-IF", "IF CBLT-NOT-STOPPED", "MOVE 91 TO WS-STEP", "END-IF.",
+                                     "END DECLARATIVES."])
+
+    def test_each_file_statement_of_the_body_is_guarded_as_a_stop(self):
+        lines = self.generate("PERFORM 0000-MAIN")
+        self.assertEqual(self.after(lines, "OPEN INPUT IN-FILE", 4),
+                         ["IF CBLT-NOT-STOPPED", "MOVE 2 TO WS-STEP", "END-IF", "IF CBLT-NOT-STOPPED"])
+        self.assertEqual(self.after(lines, "OPEN OUTPUT OUT-FILE", 7),
+                         ["IF CBLT-NOT-STOPPED", "WRITE OUT-REC FROM IN-REC", "END-IF",
+                          "IF CBLT-NOT-STOPPED", "MOVE 3 TO WS-STEP", "END-IF.", "CBLT-END SECTION."])
+
+    def test_declaratives_with_no_stop_are_copied_as_written(self):
+        program = DECL_PROGRAM.replace("            GOBACK\n", "            DISPLAY 'NO INPUT'\n")
+        lines = self.generate("PERFORM 0000-MAIN", program=program)
+        self.assertNotIn("IF CBLT-NOT-STOPPED", lines)
+        self.assertFalse(self.writer.resumable)
+        source = [ln.strip() for ln in self.source.splitlines()]
+        self.assertEqual(self.declaratives(lines), self.declaratives(source))
 
 
 # A dispatcher: one program name, and the control block says what to do.

@@ -44,7 +44,7 @@ Rule of thumb: if the request is to protect a rewrite, a translation or a migrat
 |---|---|
 | `CBLT-E200` (DSL syntax error) | Fix the indicated line of the `.cblt` |
 | `CBLT-E200` on a `GOBACK`, `EXIT PROGRAM` or `STOP RUN` in the suite | Take it out: the suite's own COBOL never returns. To end a test case early, use `IF` around the rest of it. In a `MOCK CALL` or `MOCK PARAGRAPH` of a routine that does not return, write `STOP RUN` alone on its line, with no phrase |
-| `ERROR the suite aborted before finishing` with `CBLT-W313` | Something returned from the suite in the test case it names: a stop in a copybook the suite copies, or in the `DECLARATIVES` of the program (an in-program suite). Take the stop out of the copybook, or avoid the error the `DECLARATIVES` handle (mock the file) |
+| `ERROR the suite aborted before finishing` with `CBLT-W313` | Something returned from the suite in the test case it names, such as a stop in a copybook the suite copies. Take the stop out of the copybook |
 | `FAIL` with `CBLT-W314` (a `CALL` matched no `MOCK CALL ... WHEN`) | The case reached an activity of the dispatcher that it does not mock; the actual value is the start of the first argument of the `CALL`. Add a `MOCK CALL ... WHEN` for that activity, or a `MOCK CALL` without `WHEN` that answers the rest |
 | `CBLT-E201` (compile error) | Fix the indicated line of the `.cblt` or of the original program. If that line has nothing wrong, the error is in the generated COBOL: open `build/<SUITE>.cbl` at the line the message gives as `generated at` |
 | `CBLT-E401`, `E402`, `E403` (paragraph, `CALL` or file that does not exist) | The name does not match the program; check with `cobalto parse` |
