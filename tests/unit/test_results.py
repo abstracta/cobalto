@@ -404,6 +404,20 @@ class BuildRunTest(unittest.TestCase):
         self.assertEqual([c["status"] for c in run["suites"][0]["cases"]], ["failed", "passed"])
         self.assertFalse(run["ok"])
 
+    def test_a_call_that_matched_no_when_is_reported_with_w314(self):
+        # the actual value is the start of the first argument of the CALL (#79)
+        records = ["T|TSTDISP", case_record("an activity with no mock"),
+                   assert_record("F", 1, "EQ", "a MOCK CALL WHEN for this call", "0303GU  ",
+                                 "CALL with no matching WHEN at DISPPROG.cbl:14"),
+                   case_record("next case"), "E|TSTDISP"]
+        run = self.run_model(records, suites=[SuiteRef("TSTDISP", "tests/DISPPROG.cblt")])
+        self.assertEqual([w["code"] for w in run["warnings"]], ["CBLT-W314"])
+        message = run["warnings"][0]["message"]
+        for part in ("TSTDISP", "'an activity with no mock'", "DISPPROG.cbl:14", "[0303GU]"):
+            self.assertIn(part, message)
+        self.assertEqual([c["status"] for c in run["suites"][0]["cases"]], ["failed", "passed"])
+        self.assertFalse(run["ok"])
+
     def test_an_ordinary_failure_is_not_w310(self):
         self.assertEqual(self.run_model()["warnings"], [])
 

@@ -53,6 +53,14 @@ class SystemPromptTest(unittest.TestCase):
         self.assertIn("no GOBACK, EXIT PROGRAM or STOP RUN in the suite (except the one in a MOCK below)", text)
         self.assertIn("a STOP RUN alone on its line in the block, or in a MOCK PARAGRAPH, ends the program", text)
 
+    def test_it_gives_the_mock_and_the_verify_of_a_call_by_condition(self):
+        # one MOCK CALL per activity of a dispatcher (#79)
+        text = " ".join(SYSTEM.split())
+        self.assertIn("MOCK CALL 'PROG' WHEN cond ... END-MOCK only the CALLs in which the COBOL condition holds",
+                      text)
+        self.assertIn("with no such MOCK an unmatched CALL fails the case", text)
+        self.assertIn("VERIFY CALL 'PROG' WHEN cond NEVER HAPPENED counts the CALLs where cond holds", text)
+
 
 class LintSuiteTest(unittest.TestCase):
     def test_a_line_of_72_characters_and_more_bytes_goes_past_column_72(self):

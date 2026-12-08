@@ -71,7 +71,7 @@ def render_console(run, verbose):
         elif suite_error(s):
             L.append(f"    ERROR {suite_error(s)}")
     L += ["  " + f"{w['code']}: {w['message']}" for w in run["warnings"]
-          if w["code"] in ("CBLT-W301", "CBLT-W307", "CBLT-W308", "CBLT-W310", "CBLT-W311", "CBLT-W313")]
+          if w["code"] in ("CBLT-W301", "CBLT-W307", "CBLT-W308", "CBLT-W310", "CBLT-W311", "CBLT-W313", "CBLT-W314")]
     if run["stderr"]:
         L.append("  stderr of the executable:")
         L += [f"    > {line}" for line in run["stderr"]]
