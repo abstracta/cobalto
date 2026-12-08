@@ -3,8 +3,9 @@
 #   A pushed tag vX.Y.Z   builds, checks the package and publishes it to PyPI,
 #                         then creates the GitHub release with that version's
 #                         notes from CHANGELOG.md. The tag has to match the
-#                         version of the package, and the version needs a
-#                         dated section in CHANGELOG.md.
+#                         version of the package, the version needs a dated
+#                         section in CHANGELOG.md, and changelog.d/ has to
+#                         be empty.
 #   A pull request        that touches the packaging only builds and checks.
 #
 # Publishing uses Trusted Publishing (OIDC): the publisher set up on PyPI names
@@ -24,6 +25,7 @@ on:
       - pyproject.toml
       - README.md
       - CHANGELOG.md
+      - changelog.d/**
       - .github/workflows/release.yml
       - .github/scripts/release.py
 

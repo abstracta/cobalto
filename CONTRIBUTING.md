@@ -65,7 +65,7 @@ A change comes with its tests: a unit test for the module it touches, a scenario
 
 A change also comes with its documentation:
 
-- An entry in [CHANGELOG.md](CHANGELOG.md), in the section headed `Unreleased`, if it changes the CLI, the suite language, the COBOL core, the built-in profiles or the files the CLI writes. It says what a user sees: the behavior before, the behavior now, and the issue it closes. A change to the extension goes in [its own changelog](vscode-cobalto/CHANGELOG.md).
+- A changelog entry, if it changes the CLI, the suite language, the COBOL core, the built-in profiles or the files the CLI writes. It is a new file in [changelog.d/](changelog.d/), named after the branch without its type, such as `52-non-ascii-reports.md`, and not an edit of [CHANGELOG.md](CHANGELOG.md): every pull request used to add a line at the end of the same section, so any two of them conflicted. The entry starts with `- ` and says what a user sees: the behavior before, the behavior now, and the issue it closes. A release moves the entries into `CHANGELOG.md`. A change to the extension goes in [its own changelog](vscode-cobalto/CHANGELOG.md).
 - [docs/reference.md](docs/reference.md) for anything a user can type, read or configure, and [docs/design.md](docs/design.md) when a mechanism changes.
 - The skill in [.claude/skills/cobalto/](.claude/skills/cobalto/) when the suite language, a command or a message that an agent acts on changes. It is copied into other projects, and agents write suites from it.
 - The roadmap table of the [README](README.md) when the change moves one of its rows.
@@ -86,9 +86,9 @@ For maintainers. The CLI and the VS Code extension are released separately, each
 
 **The CLI** goes to PyPI from the [Release CLI](.github/workflows/release.yml) workflow, with Trusted Publishing, so no token is involved:
 
-1. In a pull request, raise `__version__` in `src/cobalto/__init__.py` and replace `Unreleased` in its section of [CHANGELOG.md](CHANGELOG.md) with the date of the release. Merge it.
+1. In a pull request, raise `__version__` in `src/cobalto/__init__.py`, run `python3 .github/scripts/release.py changelog`, which moves the entries of [changelog.d/](changelog.d/) to the end of the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) and deletes their files, and replace `Unreleased` in that section with the date of the release. Merge it.
 2. Tag the merge commit and push the tag: `git tag vX.Y.Z`, then `git push origin vX.Y.Z`.
-3. The workflow checks that the tag matches the version and that its changelog section has a date, builds the package, installs it in a clean environment and runs the example regression with it. The publishing job runs in the `pypi` environment, which asks a maintainer to approve it. After PyPI, it creates the GitHub release with the notes from the changelog.
+3. The workflow checks that the tag matches the version, that its changelog section has a date and that no entry is left in `changelog.d/`, builds the package, installs it in a clean environment and runs the example regression with it. The publishing job runs in the `pypi` environment, which asks a maintainer to approve it. After PyPI, it creates the GitHub release with the notes from the changelog.
 4. The tag also starts [CI](.github/workflows/ci.yml), the only run with the test layers on macOS. Approve the publishing job only after that run passes: a failure caught before PyPI does not use up the version.
 
 PyPI does not accept the same version twice: a release that went out wrong is fixed with the next version.
