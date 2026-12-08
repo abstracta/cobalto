@@ -537,6 +537,69 @@ def copy_leading(p):
     p.write("tests/COPYLEAD.cblt", SUITE_COPY_LEADING)
 
 
+# PERFORM FOREVER after a GOBACK in the same paragraph: the in-program copy
+# guards the statements that follow the stop, so it has to know where the
+# loop ends.
+FOREVER_PROGRAM = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. FOREVER1.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-COUNT                  PIC 9(3).
+       01  WS-SUM                    PIC 9(5).
+       LINKAGE SECTION.
+       01  LK-LIMIT                  PIC 9(3).
+       01  LK-SUM                    PIC 9(5).
+       PROCEDURE DIVISION USING LK-LIMIT LK-SUM.
+       MAIN-PARA.
+           MOVE ZERO TO WS-COUNT WS-SUM
+           IF LK-LIMIT = ZERO
+               MOVE 99999 TO LK-SUM
+               GOBACK
+           END-IF
+           PERFORM FOREVER
+               ADD 1 TO WS-COUNT
+               IF WS-COUNT > LK-LIMIT
+                   EXIT PERFORM
+               END-IF
+               ADD WS-COUNT TO WS-SUM
+           END-PERFORM
+           MOVE WS-SUM TO LK-SUM
+           GOBACK.
+"""
+
+SUITE_FOREVER = """\
+       TESTSUITE TSTFOREVER 'PERFORM FOREVER'
+       PROGRAM FOREVER1
+
+       WORKING-STORAGE SECTION.
+       01  T-LIMIT                   PIC 9(3).
+       01  T-SUM                     PIC 9(5).
+
+       TESTCASE 'the loop runs until EXIT PERFORM'
+           MOVE 3 TO T-LIMIT
+           RUN USING T-LIMIT T-SUM
+           EXPECT T-SUM TO BE NUMERIC 6
+
+       TESTCASE 'the stop before the loop ends the program'
+           MOVE ZERO TO T-LIMIT
+           RUN USING T-LIMIT T-SUM
+           EXPECT T-SUM TO BE NUMERIC 99999
+           EXPECT WS-COUNT TO BE NUMERIC 0
+"""
+
+
+@scenario("PERFORM-FOREVER", "PERFORM FOREVER is an inline PERFORM: after a stop in the same paragraph, "
+          "the copy compiles and the loop is measured",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 2  Asserts: 3  Failures: 0  Skipped: 0  Errors: 0", "src/FOREVER1.cbl  (FOREVER1)",
+                  "statements 11/11"),
+          absent=("CBLT-E",))
+def perform_forever(p):
+    p.write("src/FOREVER1.cbl", FOREVER_PROGRAM)
+    p.write("tests/FOREVER1.cblt", SUITE_FOREVER)
+
+
 # Literals joined with & (COBOL 2002) in every statement the in-program copy
 # rebuilds instead of copying it line by line: a mocked CALL (its arguments
 # and both phrases), the file statements under MOCK FILE (the AT END phrases

@@ -1113,6 +1113,11 @@ class Program:
         j = st.start + 1
         u1 = self.up(j)
         inline = u1 in VERBS or u1 in ("VARYING", "UNTIL", "WITH", "TEST", "END-PERFORM") or self.up(j + 1) == "TIMES"
+        # PERFORM FOREVER (GnuCOBOL, the same as PERFORM UNTIL EXIT) is followed
+        # by its first statement; FOREVER is a paragraph name where it is not
+        # a reserved word, as in PERFORM FOREVER. or PERFORM FOREVER THRU X
+        if u1 == "FOREVER" and (self.up(j + 1) in VERBS or self.up(j + 1) == "END-PERFORM"):
+            inline = True
         if inline:
             st.depth = -1
             while j < n:
