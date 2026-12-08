@@ -7,7 +7,8 @@ from support import TempDirTestCase, fixed, line_of
 
 from cobalto.cobolgen import CobolWriter, width
 from cobalto.dsl import (COUNTER_DIGITS, MAX_VERIFY_COUNT, RC_SAVE, DslError, gen_expect, gen_suite,
-                         mentions_return_code, parse_dsl, parse_verify, suite_uses_return_code)
+                         mentions_return_code, mock_has_stop, parse_dsl, parse_verify,
+                         suite_uses_return_code)
 from cobalto.messages import CobaltoError
 
 EXTERNAL = """
@@ -583,6 +584,85 @@ class SuiteStopTest(DslTestCase):
                "      -    ' IN THE NEXT LINE' TO WS-B\n")
         parsed = parse_dsl(self.write("SUITE.cblt", src))
         self.assertEqual(len(parsed.cases[0].stmts), 2)
+
+
+
+class MockStopTest(DslTestCase):
+    """A STOP RUN on a line of its own ends a MOCK CALL or MOCK PARAGRAPH
+    block as a routine that does not return; every other stop in a suite is
+    still an error (#81)."""
+
+    def mock(self, kind, *body):
+        lines = "\n".join("        " + ln for ln in body)
+        return f"""
+            TESTSUITE TSTSTOP 'stops'
+            PROGRAM FEEPROG
+            TESTCASE 'the routine does not return'
+                MOCK {kind}
+{lines}
+                END-MOCK
+                RUN
+        """
+
+    def test_a_stop_run_on_a_line_of_its_own_ends_a_mock_call_or_paragraph(self):
+        for name, kind, body in (
+                ("CALL", "CALL 'DSPTCH'", ("IF WS-ACT = 998", "    STOP RUN", "END-IF")),
+                ("with a period", "CALL 'DSPTCH'", ("MOVE 16 TO RETURN-CODE", "STOP RUN.")),
+                ("in lowercase with a comment", "CALL 'DSPTCH'", ("stop   run *> the run unit ends",)),
+                ("PARAGRAPH", "PARAGRAPH 9100-ABEND", ("STOP RUN",))):
+            with self.subTest(name):
+                parsed = self.suite(self.mock(kind, *body))
+                self.assertTrue(mock_has_stop(parsed.mocks[0]))
+
+    def test_a_mock_with_no_stop_run_does_not_stop(self):
+        parsed = self.suite(self.mock("CALL 'DSPTCH'", "MOVE 'STOP RUN' TO WS-MSG", "* STOP RUN"))
+        self.assertFalse(mock_has_stop(parsed.mocks[0]))
+
+    def assert_rejected(self, text, fragment, start, *parts):
+        err = self.error(text)
+        self.assertEqual(err.code, "E200")
+        self.assertEqual(err.kw["line"], self.line(fragment))
+        self.assertTrue(err.kw["detail"].startswith(start), err.kw["detail"])
+        for part in parts:
+            self.assertIn(part, err.kw["detail"])
+
+    def test_a_stop_run_with_more_on_its_line_is_rejected(self):
+        where = "the MOCK CALL block of test case 'the routine does not return'"
+        for name, line in (("RETURNING", "STOP RUN RETURNING 16"),
+                           ("WITH ERROR STATUS", "STOP RUN WITH ERROR STATUS 16"),
+                           ("inside an IF on one line", "IF WS-ACT = 998 STOP RUN END-IF")):
+            with self.subTest(name):
+                self.assert_rejected(self.mock("CALL 'DSPTCH'", line), line,
+                                     f"STOP RUN in {where} goes on a line of its own",
+                                     "MOVE it to RETURN-CODE on a line before the STOP RUN")
+
+    def test_goback_or_exit_program_in_a_mock_call_or_paragraph_is_rejected(self):
+        for kind, block, words, what in (("CALL 'DSPTCH'", "CALL", "GOBACK", "CALL"),
+                                         ("PARAGRAPH 9100-ABEND", "PARAGRAPH", "EXIT PROGRAM", "paragraph")):
+            with self.subTest(block):
+                self.assert_rejected(
+                    self.mock(kind, words), words,
+                    f"{words} in the MOCK {block} block of test case 'the routine does not return' "
+                    "would return from the suite",
+                    f"The block ends where the mocked {what} returns",
+                    "write STOP RUN on a line of its own")
+
+    def test_a_stop_run_in_a_mock_file_or_sql_or_a_test_case_is_rejected(self):
+        file_mock = self.mock("FILE IN-FILE", "ON READ", "    STOP RUN")
+        sql_mock = self.mock("SQL 'SELECT'", "STOP RUN")
+        case = """
+            TESTSUITE TSTSTOP 'stops'
+            PROGRAM FEEPROG
+            TESTCASE 'one'
+                STOP RUN
+        """
+        for name, text, where in (("FILE", file_mock, "the MOCK FILE block of test case 'the routine does not return'"),
+                                  ("SQL", sql_mock, "the MOCK SQL block of test case 'the routine does not return'"),
+                                  ("test case", case, "test case 'one'")):
+            with self.subTest(name):
+                self.assert_rejected(text, "STOP RUN", f"STOP RUN in {where} would return from the suite",
+                                     "except a STOP RUN on a line of its own in a MOCK CALL or MOCK "
+                                     "PARAGRAPH block")
 
 
 class ParseVerifyTest(unittest.TestCase):

@@ -41,6 +41,13 @@ RC_SAVE = "CBLT-RC-SAVE"
 # COBOL a suite adds, they would return from the suite program in the
 # middle of its test cases (see stop_in_suite).
 SUITE_STOP = re.compile(r"(?<![A-Za-z0-9-])(GOBACK|EXIT\s+PROGRAM|STOP\s+RUN)(?![A-Za-z0-9-])", re.I)
+# A MOCK CALL or MOCK PARAGRAPH block can end the program, as a routine
+# that does not return does (an abend routine, the end activity of a
+# dispatcher): with a STOP RUN on a line of its own, which the in-program
+# copy replaces with a stop of the program (#81). A READ, a WRITE or an SQL
+# statement never ends the program, so the other blocks cannot.
+STOP_MOCK_KINDS = ("CALL", "PARAGRAPH")
+MOCK_STOP_LINE = re.compile(r"^\s*STOP\s+RUN\s*\.?\s*$", re.I)
 
 
 class DslError(CobaltoError):
@@ -273,12 +280,29 @@ def parse_dsl(path):
         raise DslError(first, "MOCK, VERIFY and RUN are only valid in a suite with PROGRAM (in-program mode)")
     stop = stop_in_suite(s)
     if stop is not None:
-        n, words, where = stop
-        raise DslError(n, f"{words} in {where} would return from the suite in the middle of its test cases, "
-                          "and the ones after it would not run: a suite cannot contain GOBACK, EXIT PROGRAM "
-                          "or STOP RUN. This is not about the stops of the program under test: in an "
-                          "in-program suite they end the test case, and VERIFY STOP counts them")
+        n, words, where, mock_kind = stop
+        raise DslError(n, stop_message(words, where, mock_kind))
     return s
+
+
+def stop_message(words, where, mock_kind):
+    """What CBLT-E200 says about a GOBACK, EXIT PROGRAM or STOP RUN that
+    stop_in_suite found, by where it is."""
+    if mock_kind in STOP_MOCK_KINDS and words == "STOP RUN":
+        return (f"STOP RUN in {where} goes on a line of its own, with nothing else in it: the copy "
+                "replaces that line with a stop of the program. To give back a return code, MOVE it to "
+                "RETURN-CODE on a line before the STOP RUN")
+    if mock_kind in STOP_MOCK_KINDS:
+        what = "CALL" if mock_kind == "CALL" else "paragraph"
+        return (f"{words} in {where} would return from the suite in the middle of its test cases, and "
+                f"the ones after it would not run. The block ends where the mocked {what} returns: to "
+                "end the program, as a routine that does not return, write STOP RUN on a line of its "
+                "own; to leave the block early, use IF ... ELSE")
+    return (f"{words} in {where} would return from the suite in the middle of its test cases, and the "
+            "ones after it would not run: a suite cannot contain GOBACK, EXIT PROGRAM or STOP RUN, "
+            "except a STOP RUN on a line of its own in a MOCK CALL or MOCK PARAGRAPH block, where it "
+            "ends the program. This is not about the stops of the program under test: in an "
+            "in-program suite they end the test case, and VERIFY STOP counts them")
 
 
 def stop_word(text):
@@ -294,14 +318,33 @@ def stop_word(text):
     return " ".join(m.group(1).upper().split()) if m else None
 
 
+def mock_stop_line(text):
+    """Whether a line of COBOL of a suite is a STOP RUN on its own: nothing
+    else in its code area but STOP RUN and a period, which may be left
+    out, and a comment after them."""
+    c7, c8, c73 = fixed_columns(text)
+    if text[c7:c8] in ("*", "/"):
+        return False
+    return bool(MOCK_STOP_LINE.match(text[c8:c73].split("*>", 1)[0]))
+
+
+def mock_has_stop(m):
+    """Whether a MOCK block ends the program: a MOCK CALL or MOCK
+    PARAGRAPH with a STOP RUN on a line of its own (#81)."""
+    return m.kind in STOP_MOCK_KINDS and any(k == "COBOL" and mock_stop_line(t) for _, k, t in m.body)
+
+
 def stop_in_suite(s):
     """The first GOBACK, EXIT PROGRAM or STOP RUN in the COBOL of a suite
-    that the generated program runs, as (line, statement, where it is), or
-    None: in BEFORE-EACH, AFTER-EACH, the test cases that are not ignored
-    and the MOCK blocks they declare. The generated program is called by
-    the driver once per suite, or again after a stop inside a RUN, and such
-    a statement would return to the driver in the middle of a test case:
-    the test cases after it would never run. A COPY in the suite is
+    that the generated program runs, as (line, statement, where it is,
+    kind of the MOCK block it is in or None), or None: in BEFORE-EACH,
+    AFTER-EACH, the test cases that are not ignored and the MOCK blocks
+    they declare. The generated program is called by the driver once per
+    suite, or again after a stop inside a RUN, and such a statement would
+    return to the driver in the middle of a test case: the test cases
+    after it would never run. A STOP RUN on a line of its own in a MOCK
+    CALL or MOCK PARAGRAPH block is not one: the in-program copy replaces
+    it with a stop of the program (mock_has_stop). A COPY in the suite is
     not read, so the driver's check of the test cases a suite reported
     (CBLT-W313) is what catches one inside a copybook."""
     blocks = [("BEFORE-EACH", s.before), ("AFTER-EACH", s.after)]
@@ -309,16 +352,16 @@ def stop_in_suite(s):
     found = []
     for where, stmts in blocks:
         for n, kind, payload in stmts:
-            lines = [(n, payload, where)] if kind == "COBOL" else []
+            lines = [(n, payload, where, None)] if kind == "COBOL" else []
             if kind == "MOCK":
                 inner = list(payload.body) + [x for body in payload.ops.values() for x in body]
-                lines = [(m, text, f"the MOCK {payload.kind} block of {where}")
+                lines = [(m, text, f"the MOCK {payload.kind} block of {where}", payload.kind)
                          for m, k, text in inner if k == "COBOL"]
-            for m, text, at in lines:
+            for m, text, at, mock_kind in lines:
                 words = stop_word(text)
-                if words:
-                    found.append((m, words, at))
-    return min(found) if found else None
+                if words and not (mock_kind in STOP_MOCK_KINDS and mock_stop_line(text)):
+                    found.append((m, words, at, mock_kind))
+    return min(found, key=lambda x: x[0]) if found else None
 
 
 def mentions_return_code(text):

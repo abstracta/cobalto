@@ -15,7 +15,9 @@ Generates a copy of the program under test with the tests injected:
     with EXIT PROGRAM, which ends every active PERFORM, and the driver
     calls the copy again: it goes on at the paragraph after that RUN
     (CBLT-R-n). The copy then takes a second parameter, CBLT-MORE,
-    that tells the driver when the last case has run
+    that tells the driver when the last case has run. A STOP RUN on a
+    line of its own in a MOCK CALL or MOCK PARAGRAPH block is one more
+    stop of the program: a routine that does not return
   - each mockable point (paragraph, CALL, file statement, EXEC SQL,
     ACCEPT FROM DATE/TIME) is rewritten as
         ADD 1 TO CBLT-HIT(c)
@@ -49,7 +51,8 @@ import tempfile
 from . import coverage as covmod
 from .cobolgen import AREA_A, AREA_B, CobolWriter, cut, open_source, width
 from .cobparse import Program, ParseError, VERBS, sql_is_declaration, sql_verb
-from .dsl import COUNTER_DIGITS, RC_SAVE, DslError, gen_expect, lib_call, suite_uses_return_code
+from .dsl import (COUNTER_DIGITS, RC_SAVE, DslError, gen_expect, lib_call, mock_has_stop, mock_stop_line,
+                  suite_uses_return_code)
 from .messages import CobaltoError, warn
 from .model import SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
 
@@ -373,10 +376,13 @@ class Generator:
         # rewritten (they end the case), whether or not there is a VERIFY STOP
         stops = [st for st in p.statements if p.body_begin is not None
                  and p.body_begin <= st.start < p.procedure_end and is_stop(p, st)]
-        if stops:
+        # a MOCK CALL or MOCK PARAGRAPH with a STOP RUN of its own ends the
+        # program where the mocked CALL or paragraph is: one more stop (#81)
+        stopping = [m for m in s.mocks if mock_has_stop(m)]
+        if stops or stopping:
             self.target(("STOP", ""))
         runs = [c for c in s.cases if not c.ignored and any(kind == "RUN" for _, kind, _ in c.stmts)]
-        self.resumable = bool(stops) and bool(runs)
+        self.resumable = bool(stops or stopping) and bool(runs)
         if self.resumable:
             for c in runs:
                 line = nested_run(c.stmts, p.fmt)
@@ -449,9 +455,13 @@ class Generator:
             elif t.kind == "STOP":
                 for st in stops:
                     t.sites.append(Site(t, st, "", {}))
-                if not t.sites:
+                if not t.sites and not stopping:
                     warn("W304", kind="STOP RUN / GOBACK / EXIT PROGRAM", program=p.program_id)
-        self.collect_guards(stops)
+        # the CALLs that a mock can end the program at are guarded as stops;
+        # a mocked paragraph that stops has nothing after it in its own body
+        mocked_stops = [site.stmt for t in self.targets.values() if t.kind == "CALL"
+                        and any(mock_has_stop(m) for m in t.mocks) for site in t.sites]
+        self.collect_guards(stops + mocked_stops)
         # modes and counters
         for t in self.targets.values():
             if t.mocks:
@@ -772,7 +782,7 @@ class Generator:
         w.b(f"EVALUATE CBLT-MODE({tgt.mode})", o)
         for m in tgt.mocks:
             w.b(f"WHEN {m.variant}", o)
-            self.emit_dsl_body(m.body, m.line, 4)
+            self.emit_dsl_body(m.body, m.line, 4, stops=True)
         w.b("WHEN OTHER", o)
         stmts = p.statements_in(para.body_start, para.body_end)
         if not stmts or (len(stmts) == 1 and stmts[0].verb == "EXIT" and stmts[0].end - stmts[0].start == 1):
@@ -782,9 +792,11 @@ class Generator:
                             inserts=self.terminator_inserts(para.body_start, para.body_end), indent=4)
         w.b("END-EVALUATE.", o)
 
-    def emit_dsl_body(self, body, line, indent):
+    def emit_dsl_body(self, body, line, indent, stops=False):
         """COBOL/EXPECT lines of a MOCK, without periods (they go inside
-        an EVALUATE)."""
+        an EVALUATE). With stops, the block of a MOCK CALL or MOCK
+        PARAGRAPH, a STOP RUN on a line of its own becomes a stop of the
+        program: the routine the block stands for does not return (#81)."""
         f = self.s.file
         if not body:
             self.w.b("CONTINUE", (f, line), indent)
@@ -792,6 +804,12 @@ class Generator:
         for n, kind, text in body:
             if kind == "EXPECT":
                 gen_expect(self.w, (f, n), text)
+            elif stops and mock_stop_line(text):
+                o = (f, n)
+                # at the column of the STOP RUN, so the block reads as written
+                col = max(indent, min(len(text) - len(text.lstrip(" ")) - len(AREA_B), 24))
+                self.emit_hit(self.targets[("STOP", "")].counters[""], o, col)
+                self.emit_stop(o, col)
             else:
                 t = text.rstrip()
                 if t.endswith(".") and t.count('"') % 2 == 0 and t.count("'") % 2 == 0:
@@ -838,24 +856,7 @@ class Generator:
         self.emit_hit(c, o, indent)
         if tgt.kind == "STOP":
             # STOP RUN / GOBACK / EXIT PROGRAM of the original: ends the case, not the process
-            if self.keep_rc:
-                # the return code the job step would see is the one at the first stop:
-                # RUN gives it back even if the copy goes on running the caller.
-                # STOP RUN RETURNING x and the like set it before the stop.
-                w.b("IF CBLT-NOT-STOPPED", o, indent)
-                status = stop_status(p, st)
-                if status:
-                    self.emit_pieces(AREA_B + " " * (indent + 4), ["MOVE"] + status + ["TO", "RETURN-CODE"], o)
-                w.b(f"MOVE RETURN-CODE TO {RC_STOP}", o, indent + 4)
-                w.b("END-IF", o, indent)
-            w.b("SET CBLT-STOPPED TO TRUE", o, indent)
-            if self.resumable:
-                # inside a RUN the stop is a real one: EXIT PROGRAM ends every
-                # active PERFORM, as it does in a called program, and the driver
-                # calls the copy again, which goes on after the RUN (CBLT-R-n)
-                w.b(f"IF {RESUME} NOT = ZERO", o, indent)
-                w.b("EXIT PROGRAM", o, indent + 4)
-                w.b("END-IF", o, indent)
+            self.emit_stop(o, indent, stop_status(p, st))
             return
         if not tgt.mocks:
             # VERIFY only: count and copy the statement as is
@@ -871,6 +872,29 @@ class Generator:
         self.emit_original(st, indent + 4)
         w.b("END-EVALUATE", o, indent)
 
+    def emit_stop(self, o, indent, status=None):
+        """A stop of the program, after its hit is counted: it ends the
+        test case, not the process. status is the return code the stop
+        gives back (stop_status), or None."""
+        w = self.w
+        if self.keep_rc:
+            # the return code the job step would see is the one at the first stop:
+            # RUN gives it back even if the copy goes on running the caller.
+            # STOP RUN RETURNING x and the like set it before the stop.
+            w.b("IF CBLT-NOT-STOPPED", o, indent)
+            if status:
+                self.emit_pieces(AREA_B + " " * (indent + 4), ["MOVE"] + status + ["TO", "RETURN-CODE"], o)
+            w.b(f"MOVE RETURN-CODE TO {RC_STOP}", o, indent + 4)
+            w.b("END-IF", o, indent)
+        w.b("SET CBLT-STOPPED TO TRUE", o, indent)
+        if self.resumable:
+            # inside a RUN the stop is a real one: EXIT PROGRAM ends every
+            # active PERFORM, as it does in a called program, and the driver
+            # calls the copy again, which goes on after the RUN (CBLT-R-n)
+            w.b(f"IF {RESUME} NOT = ZERO", o, indent)
+            w.b("EXIT PROGRAM", o, indent + 4)
+            w.b("END-IF", o, indent)
+
     def emit_variant(self, m, site, st, counter, ind):
         p, w = self.p, self.w
         tgt = site.target
@@ -878,8 +902,16 @@ class Generator:
         kind = tgt.kind
         if kind == "CALL":
             w.b(f"MOVE CBLT-HIT({counter}) TO CBLT-CALL-COUNT", o, ind)
-            self.emit_dsl_body(m.body, m.line, ind)
-            self.emit_phrase_body(st, ("NOT ON EXCEPTION", "NOT ON OVERFLOW"), ind)
+            self.emit_dsl_body(m.body, m.line, ind, stops=True)
+            phrase = ("NOT ON EXCEPTION", "NOT ON OVERFLOW")
+            rng = self.phrase_body(st, phrase)
+            if mock_has_stop(m) and rng and rng[1] > rng[0]:
+                # a CALL that did not return has no NOT ON EXCEPTION to run
+                w.b("IF CBLT-NOT-STOPPED", o, ind)
+                self.emit_phrase_body(st, phrase, ind + 4)
+                w.b("END-IF", o, ind)
+            else:
+                self.emit_phrase_body(st, phrase, ind)
             return
         if kind == "CLOCK":
             w.b(f"MOVE {m.clock[site.op]} TO {site.details['target']}", o, ind)
