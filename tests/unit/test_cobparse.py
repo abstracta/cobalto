@@ -1467,6 +1467,20 @@ class SiteTest(TempDirTestCase):
         self.assertEqual([prog.call_target(st) for st in prog.statements if st.verb == "CALL"],
                          [('"RATES"', True), ("WS-PGM", False)])
 
+    def test_call_target_after_static_or_stdcall(self):
+        prog, _ = self.parse_body("""
+            MAIN-PARA.
+                CALL STATIC "ROUND2" USING BY REFERENCE WS-A
+                CALL STDCALL "ROUND3" USING WS-A
+                CALL STATIC WS-PGM USING WS-A
+                GOBACK.
+        """, data="""
+            01  WS-A                      PIC 9.
+            01  WS-PGM                    PIC X(8).
+        """)
+        self.assertEqual([prog.call_target(st) for st in prog.statements if st.verb == "CALL"],
+                         [('"ROUND2"', True), ('"ROUND3"', True), ("WS-PGM", False)])
+
     def test_exec_sql_is_one_statement_up_to_end_exec(self):
         prog, src = self.parse_body("""
             MAIN-PARA.

@@ -433,7 +433,7 @@ class Generator:
                 for st in p.statements:
                     if st.verb == "CALL":
                         txt, lit = p.call_target(st)
-                        if lit and p.up(st.start + 2) == "&":
+                        if lit and p.up(p.call_target_at(st) + 1) == "&":
                             # CALL "LOOK" & "UP": the name would be matched by its first literal
                             f, n = self.origin(st.line)
                             raise InProgramError("E406", program=p.program_id,

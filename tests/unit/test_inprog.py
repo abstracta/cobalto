@@ -425,6 +425,47 @@ FEE_PROGRAM = program_text("""
 ABEND_MOCK = "MOCK CALL 'DSPTCH'\n    IF WS-ACT = 998\n        STOP RUN\n    END-IF\nEND-MOCK"
 
 
+STATIC_PROGRAM = program_text("""
+    MAIN-PARA.
+        CALL STATIC "ROUND2" USING BY REFERENCE WS-FEE
+        CALL STATIC "LOOK" & "UP" USING WS-FEE
+        GOBACK.
+""", data="""
+    01  WS-FEE                    PIC 9(5).
+""", program_id="STATPROG")
+
+
+class CallStaticTest(TempDirTestCase):
+    """CALL STATIC "NAME" (GnuCOBOL): the name is the literal after STATIC."""
+
+    def generate(self, body, program=STATIC_PROGRAM):
+        prog_path, _ = self.write_cobol(program, "STATPROG.cbl")
+        suite_path = self.write("SUITE.cblt", fixed(cases_text("STATPROG", body)))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            writer, _ = inprog.generate(parse_dsl(suite_path), prog_path, [])
+        return [ln.strip() for ln in writer.lines]
+
+    def test_a_mock_call_replaces_the_call_static_to_that_name(self):
+        program = STATIC_PROGRAM.replace('CALL STATIC "LOOK" & "UP" USING WS-FEE', "CONTINUE")
+        lines = self.generate("MOCK CALL 'ROUND2'\n    MOVE 100 TO WS-FEE\nEND-MOCK\nRUN\n"
+                              "VERIFY CALL 'ROUND2' HAPPENED ONCE", program)
+        text = "\n".join(lines)
+        self.assertIn("MOVE 100 TO WS-FEE", text)
+        self.assertEqual(text.count("STATIC"), 1)   # the original CALL, where no mock is on
+
+    def test_a_mock_of_a_name_the_program_does_not_call_is_e402(self):
+        program = STATIC_PROGRAM.replace('CALL STATIC "LOOK" & "UP" USING WS-FEE', "CONTINUE")
+        with self.assertRaises(InProgramError) as caught:
+            self.generate("MOCK CALL 'STATIC'\n    CONTINUE\nEND-MOCK\nRUN", program)
+        self.assertEqual(caught.exception.code, "E402")
+
+    def test_a_name_joined_with_an_ampersand_after_static_is_e406(self):
+        with self.assertRaises(InProgramError) as caught:
+            self.generate("MOCK CALL 'ROUND2'\n    CONTINUE\nEND-MOCK\nRUN")
+        self.assertEqual(caught.exception.code, "E406")
+
+
 class MockStopTest(TempDirTestCase):
     """A STOP RUN on a line of its own in a MOCK CALL or MOCK PARAGRAPH block
     is one more stop of the program: the routine the block stands for does

@@ -1200,9 +1200,18 @@ class Program:
     def statements_in(self, start, end):
         return [s for s in self.statements if s.start >= start and s.end <= end]
 
+    def call_target_at(self, st):
+        """The index of the token that names the program a CALL calls: the
+        one after CALL, or after the STATIC or STDCALL that GnuCOBOL takes
+        before the name (CALL STATIC "ROUND2")."""
+        j = st.start + 1
+        if self.up(j) in ("STATIC", "STDCALL") and j + 1 < st.end:
+            j += 1
+        return j
+
     def call_target(self, st):
         """For a CALL: (text_as_is, is_literal)."""
-        t = self.tokens[st.start + 1]
+        t = self.tokens[self.call_target_at(st)]
         return t.text, t.kind == "lit"
 
     def file_sites(self):
