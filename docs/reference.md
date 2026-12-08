@@ -411,7 +411,7 @@ Known limitations of in-program mode:
 A program with `EXEC SQL` normally needs the site's precompiler before any COBOL compiler accepts it, and GnuCOBOL does not ship one. The profile field `exec_sql` says whether the build has one:
 
 - `"precompiler"` (the default when the field is absent): the in-program copy keeps every `EXEC SQL`, the mocked ones in the "no mock" branch, and the build has to run the precompiler. The VMS and Micro Focus profiles leave it like that.
-- `"mock"`: there is no precompiler and no database. The built-in GnuCOBOL profiles (`gnucobol`, `gnucobol-coverage`, `gnucobol-debug`, `gnucobol-ibm`, `gnucobol-mf`) and `remote-sim` set it.
+- `"mock"`: there is no precompiler and no database. The built-in GnuCOBOL profiles (`gnucobol`, `gnucobol-coverage`, `gnucobol-debug`, `gnucobol-ibm`, `gnucobol-ibm-ebcdic`, `gnucobol-mf`) and `remote-sim` set it.
 
 It is a property of the profile, not a flag of the command, because whether a precompiler exists is a fact of the environment, like the compile command; a project whose GnuCOBOL build does run a precompiler sets `"exec_sql": "precompiler"` on that profile in its `cblt.json`. Any other value stops the run with `CBLT-E107`.
 
@@ -511,10 +511,19 @@ A profile says how to compile and run with one compiler on one platform. The bui
 | `gnucobol` | Verified on macOS with GnuCOBOL 3.2 |
 | `gnucobol-coverage` | Verified: coverage by COBOL line with gcov (an exact alternative to portable coverage, GnuCOBOL only) |
 | `gnucobol-ibm`, `gnucobol-mf` | Verified: the same GnuCOBOL with `-std=ibm` and `-std=mf`, to show that the same suite changes its results when the dialect changes. They are GnuCOBOL dialects, not the IBM or Micro Focus compilers; there is no profile for IBM Enterprise COBOL |
+| `gnucobol-ibm-ebcdic` | Verified on macOS with GnuCOBOL 3.2.0: `gnucobol-ibm` with the collating sequence and the sign of z/OS (see below). Needs GnuCOBOL 3.2 or later |
 | `gnucobol-debug` | Verified on macOS: compiles with `-g` from `build/` to debug with lldb or lldb-dap (VS Code) |
 | `remote-sim` | Verified: simulates a remote host with `sh -c` in `build/sim-host/`, same mechanics as VMS. Two example cases that use a real file fail there (see "Example programs") |
 | `vms-vsi-cobol` | Generated DCL plus ssh/scp. Mechanics verified with `remote-sim`; compile, link, run and results file verified with VSI COBOL V3.1-0007 on OpenVMS V8.4-2L3, with the generated scripts run by hand and the results read by `cobalto report`. The labels of the generated DCL build script were renamed after that verification, and the comments of the core and of the generated COBOL changed from `*` to `*>` in column 7; neither change has been run on OpenVMS. ssh/scp is not verified against a real OpenVMS |
 | `microfocus` | Template, not verified |
+
+On z/OS, alphanumeric comparisons follow the EBCDIC order: lowercase letters before uppercase ones, and letters before digits. GnuCOBOL on Linux and macOS compares in ASCII order, the other way round, and `gnucobol-ibm` keeps it. `gnucobol-ibm-ebcdic` compiles with `-fdefault-colseq=EBCDIC -fsign=EBCDIC`, so that a program that validates or orders alphanumeric keys behaves as on z/OS:
+
+- `IF`, `SORT`, `MERGE` and `SEARCH ALL` follow the EBCDIC order. `INSPECT`, which looks for equal characters, does not change.
+- A signed zoned field keeps its sign as z/OS does: `PIC S9(3)` holds +123 as `12C` and -123 as `12L`, where the other profiles store `123` and `12s`. That changes the bytes of such a field in a file, in a group compared as a whole and in a `REDEFINES`, so a fixture written for `gnucobol-ibm` can differ.
+- The core is compiled apart, with the same sign and in the native order: its check for bytes below `SPACE` would otherwise replace bytes of text outside ASCII in the reports, such as the first byte of a `€`.
+- It needs GnuCOBOL 3.2 or later. GnuCOBOL 3.1.2 has no `-fdefault-colseq`, so the build fails; what it prints then is not verified.
+- Verified with GnuCOBOL 3.2.0 on macOS and its default EBCDIC table: the order of lowercase letters, uppercase letters and digits, and the sign. Where special characters and letters outside ASCII sort may differ from the code page of a given site (037, 1140 and others): not verified. The examples give the same outcome as with `gnucobol-ibm`.
 
 Fields of a local profile: `compile`, `pre`, `run`, `post` (commands with `{lib} {build} {exe} {driver} {tests} {sources}`, plus `{incl}` with one `-I` per `copybooks` folder, and `{lib_rel}`, `{tests_rel}`, `{sources_rel}` and `{incl_rel}`, the same paths relative to the build folder, for a profile that compiles from inside it), `results_org` (`LINE SEQUENTIAL` or `SEQUENTIAL`), `results_format` (`lines` or `fixed200`), `results_path`, `error_regex`, `coverage_glob` (gcov report), `coverage` (`true` to turn on portable coverage without passing `--coverage`). The field `exec_sql` (`precompiler` or `mock`) applies to local and remote profiles alike: see [Embedded SQL without a precompiler](#embedded-sql-without-a-precompiler).
 

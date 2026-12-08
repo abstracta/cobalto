@@ -80,6 +80,49 @@
       ]
     }
   },
+  "gnucobol-ibm-ebcdic": {
+    "exit": 1,
+    "totals": {
+      "cases": 111,
+      "asserts": 438,
+      "failed_asserts": 12,
+      "failed_cases": 7,
+      "skipped": 6,
+      "errors": 0,
+      "interface": 48,
+      "internal": 62
+    },
+    "not_passed": {
+      "TSTCLOSE / the batch counter wraps to zero after 9999": "failed",
+      "TSTCLOSE / the control record is 11 bytes long": "failed",
+      "TSTCLOSE / pending: movements in foreign currency": "skipped",
+      "TSTDISC / intentional failure to show the report": "failed",
+      "TSTDISC / pending: negative amounts": "skipped",
+      "TSTINV / pending: close with a file error": "skipped",
+      "TSTBATCH / interface: master file goes in, transactions come out": "failed",
+      "TSTBATCH / two active loans with the real LOANCALC": "failed",
+      "TSTBATCH / the control record counts only the transactions": "failed",
+      "TSTBATCH / pending: same-day rerun (no rule yet)": "skipped",
+      "TSTLOAN / installment for 100,000 at 36% a year over 12 months": "failed",
+      "TSTLOAN / pending: variable rate by tiers (no rule yet)": "skipped",
+      "TSTPREM / pending: loading for high-risk activity": "skipped"
+    },
+    "missing_suites": 0,
+    "coverage": {
+      "paragraphs": [
+        40,
+        41
+      ],
+      "statements": [
+        248,
+        250
+      ],
+      "branches": [
+        117,
+        117
+      ]
+    }
+  },
   "gnucobol-mf": {
     "exit": 1,
     "totals": {
@@ -214,6 +257,35 @@
     }
   },
   "batch-step/gnucobol-ibm": {
+    "exit": 0,
+    "totals": {
+      "cases": 6,
+      "asserts": 52,
+      "failed_asserts": 0,
+      "failed_cases": 0,
+      "skipped": 0,
+      "errors": 0,
+      "interface": 6,
+      "internal": 0
+    },
+    "not_passed": {},
+    "missing_suites": 0,
+    "coverage": {
+      "paragraphs": [
+        8,
+        8
+      ],
+      "statements": [
+        49,
+        49
+      ],
+      "branches": [
+        20,
+        20
+      ]
+    }
+  },
+  "batch-step/gnucobol-ibm-ebcdic": {
     "exit": 0,
     "totals": {
       "cases": 6,
