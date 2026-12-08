@@ -495,6 +495,48 @@ def copy_comment(p):
     p.write("tests/COPYCMT.cblt", SUITE_COPY_COMMENT)
 
 
+# COPY ... REPLACING LEADING: the same copybook as written and with the start
+# of its names replaced, which gives two records with different names.
+COPY_LEADING_PROGRAM = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. COPYLEAD.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       COPY ACCREC.
+       COPY ACCREC REPLACING LEADING ==ACC== BY ==SAVED-ACC==.
+       LINKAGE SECTION.
+       01  LK-NUMBER                 PIC 9(6).
+       PROCEDURE DIVISION USING LK-NUMBER.
+       MAIN-PARA.
+           MOVE LK-NUMBER TO ACC-NUMBER
+           MOVE ACC-RECORD TO SAVED-ACC-RECORD
+           GOBACK.
+"""
+
+SUITE_COPY_LEADING = """\
+       TESTSUITE TSTCOPYLEAD 'COPY REPLACING LEADING'
+       PROGRAM COPYLEAD
+
+       TESTCASE 'the second record has the replaced names'
+           MOVE 123 TO LK-NUMBER
+           RUN USING LK-NUMBER
+           EXPECT SAVED-ACC-NUMBER TO BE NUMERIC 123
+           EXPECT SAVED-ACC-NAME TO BE 'ACC'
+"""
+
+
+@scenario("COPY-LEADING", "COPY ... REPLACING LEADING replaces the start of each name of the copybook, "
+          "and leaves its literals as they are",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 1  Asserts: 2  Failures: 0  Skipped: 0  Errors: 0", "src/COPYLEAD.cbl  (COPYLEAD)"),
+          absent=("CBLT-E",))
+def copy_leading(p):
+    p.write("src/COPYLEAD.cbl", COPY_LEADING_PROGRAM)
+    p.write("src/ACCREC.cpy", "       01  ACC-RECORD.\n           03  ACC-NUMBER            PIC 9(6).\n"
+                              "           03  ACC-NAME              PIC X(3) VALUE 'ACC'.\n")
+    p.write("tests/COPYLEAD.cblt", SUITE_COPY_LEADING)
+
+
 # Literals joined with & (COBOL 2002) in every statement the in-program copy
 # rebuilds instead of copying it line by line: a mocked CALL (its arguments
 # and both phrases), the file statements under MOCK FILE (the AT END phrases
