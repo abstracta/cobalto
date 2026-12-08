@@ -1009,6 +1009,52 @@ class StatementTest(TempDirTestCase):
         for loop in loops:
             self.assertEqual([st.verb for st in prog.statements_in(loop.start + 1, loop.end)], ["ADD"])
 
+    def test_perform_forever_is_an_inline_perform(self):
+        prog, src = self.parse_body("""
+            MAIN-PARA.
+                PERFORM FOREVER
+                    ADD 1 TO WS-A
+                    IF WS-A > 3
+                        EXIT PERFORM
+                    END-IF
+                END-PERFORM
+                GOBACK.
+        """)
+        loop = statement(prog, "PERFORM", 0)
+        self.assertTrue(loop.terminated)
+        self.assertEqual((loop.line, loop.end_line), (line_of(src, "PERFORM FOREVER"), line_of(src, "END-PERFORM")))
+        self.assertEqual([st.verb for st in prog.statements_in(loop.start + 1, loop.end)],
+                         ["ADD", "IF", "EXIT"])
+        self.assertGreater(statement(prog, "GOBACK").start, loop.end - 1)
+
+    def test_perform_forever_without_end_perform_needs_a_terminator(self):
+        prog, _ = self.parse_body("""
+            MAIN-PARA.
+                PERFORM FOREVER ADD 1 TO WS-A.
+                GOBACK.
+        """)
+        loop = statement(prog, "PERFORM")
+        self.assertTrue(loop.needs_terminator())
+        self.assertEqual(loop.terminator(), "END-PERFORM")
+
+    def test_a_paragraph_named_forever_is_performed_out_of_line(self):
+        prog, _ = self.parse_body("""
+            MAIN-PARA.
+                PERFORM FOREVER.
+                PERFORM FOREVER THRU LAST-PARA
+                PERFORM FOREVER 3 TIMES
+                PERFORM FOREVER UNTIL WS-A > 5
+                GOBACK.
+            FOREVER.
+                ADD 1 TO WS-A.
+            LAST-PARA.
+                EXIT.
+        """)
+        performs = [text_of(prog, st) for st in prog.statements if st.verb == "PERFORM"]
+        self.assertEqual(performs, ["PERFORM FOREVER", "PERFORM FOREVER THRU LAST-PARA",
+                                    "PERFORM FOREVER 3 TIMES", "PERFORM FOREVER UNTIL WS-A > 5"])
+        self.assertFalse(any(st.needs_terminator() for st in prog.statements if st.verb == "PERFORM"))
+
     def test_out_of_line_perform_is_a_single_statement(self):
         prog, _ = self.parse_body("""
             MAIN-PARA.
