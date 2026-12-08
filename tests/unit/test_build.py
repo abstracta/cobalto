@@ -148,6 +148,48 @@ class WithoutExecSqlTest(TempDirTestCase):
         self.assertEqual(build.generate(cfg, with_precompiler).sources, [os.path.join("src", "ACCT.cbl")])
 
 
+class WarnStaticCallsTest(TempDirTestCase):
+    CALLER = "MAIN-PARA.\n    CALL STATIC \"EXTROUND\" USING WS-A\n    CALL STATIC \"EXTROUND\" USING WS-A\n    GOBACK."
+
+    def program(self, name, procedure):
+        return self.write(f"src/{name}.cbl", fixed(support.program_text(procedure, program_id=name)))
+
+    def warnings(self, sources, legacy=(), programs=()):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            build.warn_static_calls(sources, list(legacy), list(programs))
+        return err.getvalue()
+
+    def test_routine_that_no_source_defines_gets_one_w315(self):
+        caller = self.program("CALLER", self.CALLER)
+        out = self.warnings([caller])
+        self.assertEqual(out.count("CBLT-W315"), 1)
+        self.assertIn(f'{caller}:12 has CALL STATIC "EXTROUND" (and 1 more to the same routine)', out)
+
+    def test_routine_defined_by_a_source_of_the_build(self):
+        caller = self.program("CALLER", self.CALLER)
+        self.assertEqual(self.warnings([caller, self.program("EXTROUND", "MAIN-PARA.\n    GOBACK.")]), "")
+        entry = self.program("TOOLS", "MAIN-PARA.\n    GOBACK.\n    ENTRY \"EXTROUND\" USING WS-A.\n    GOBACK.")
+        self.assertEqual(self.warnings([caller, entry]), "")
+
+    def test_routine_named_by_its_file(self):
+        caller = self.program("CALLER", self.CALLER)
+        stub = self.write("src/EXTROUND.cbl", fixed(support.program_text("MAIN-PARA.\n    GOBACK.", program_id="OTHER")))
+        self.assertEqual(self.warnings([caller, stub]), "")
+
+    def test_program_under_test_outside_the_sources(self):
+        # its in-program copy keeps the CALL, and it defines nothing: the
+        # copy is compiled under the name of the suite
+        caller = self.program("EXTROUND", "MAIN-PARA.\n    CALL STATIC \"EXTROUND\"\n    GOBACK.")
+        out = self.warnings([], programs=[caller])
+        self.assertIn("CBLT-W315", out)
+        self.assertNotIn("more to the same routine", out)
+
+    def test_program_under_test_that_is_a_source_is_read_once(self):
+        caller = self.program("CALLER", "MAIN-PARA.\n    CALL STATIC \"EXTROUND\"\n    GOBACK.")
+        self.assertNotIn("more to the same routine", self.warnings([caller], programs=[caller]))
+
+
 class GeneratedFilesTest(TempDirTestCase):
     def test_generated_sources_are_utf8_whatever_the_locale(self):
         """The widths of the generated lines are counted in UTF-8 bytes

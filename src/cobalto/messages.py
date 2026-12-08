@@ -37,6 +37,7 @@ MESSAGES = {
     "W312": "{suite}: {file} is in the {phrase} phrase of the {verb} at {where}: the {verb} opens the real file itself, so MOCK FILE and VERIFY on {file} do not apply to it",
     "W313": "{suite} stopped after starting {ran} of the {declared} test case(s) it declares, in or after test case '{case}', and the rest did not run: something returned from the suite program early, such as a GOBACK or EXIT PROGRAM in the DECLARATIVES of the program of an in-program suite, or in a copybook that the suite copies",
     "W314": "{suite}, test case '{case}': the CALL at {where} matched none of the MOCK CALL ... WHEN of the test case, and no MOCK CALL without WHEN answers it (first argument or statement: [{actual}]); the case failed and stopped there",
+    "W315": "{where} has {call}{more}, and no source in the build defines that routine: a CALL STATIC is resolved when the build links, so the build fails (CBLT-E202) unless the compile command of the profile links the routine; a MOCK CALL does not take the CALL out of the program. To test without the routine, add to \"sources\" a program with that PROGRAM-ID",
     "E400": "program under test '{name}' not found for {file} (searched by PROGRAM-ID and file name in {patterns})",
     "E401": "MOCK/VERIFY PARAGRAPH: paragraph '{name}' does not exist in {program} (or it is a SECTION)",
     "E402": "MOCK/VERIFY CALL: there is no CALL to '{name}' in {program}",
