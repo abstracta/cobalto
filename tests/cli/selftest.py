@@ -2490,6 +2490,52 @@ def e406(p):
     p.write("tests/NOPROC.cblt", "       TESTSUITE TSTNOPROC 'x'\n       PROGRAM NOPROC\n\n       TESTCASE 'x'\n           CONTINUE\n")
 
 
+ANY_LENGTH = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ANYLEN.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-BUFFER                 PIC X ANY LENGTH.
+       01  LK-LEN                    PIC 9(4).
+       PROCEDURE DIVISION USING LK-BUFFER LK-LEN.
+       MAIN-PARA.
+           MOVE LENGTH OF LK-BUFFER TO LK-LEN
+           GOBACK.
+"""
+
+
+@scenario("E406-ANY-LENGTH", "in-program suite on a program with a LINKAGE item of ANY LENGTH", rc=2,
+          expect=("CBLT-E406", "the LINKAGE item LK-BUFFER (ANYLEN.cbl:5) is ANY LENGTH", "external suite"),
+          absent=("CBLT-E201",))
+def e406_any_length(p):
+    p.write("src/ANYLEN.cbl", ANY_LENGTH)
+    p.write("tests/ANYLEN.cblt", "       TESTSUITE TSTANYLEN 'x'\n       PROGRAM ANYLEN\n\n"
+                                 "       TESTCASE 'x'\n           RUN\n")
+
+
+@scenario("ANY-LENGTH", "an external suite tests a program with a LINKAGE item of ANY LENGTH: the size is the "
+          "one of each argument, with coverage too",
+          args=("test", "--coverage"), rc=0,
+          expect=("Cases: 1  Asserts: 2  Failures: 0  Skipped: 0  Errors: 0", "src/ANYLEN.cbl  (ANYLEN)"),
+          absent=("CBLT-E", "CBLT-W305"))
+def any_length(p):
+    p.write("src/ANYLEN.cbl", ANY_LENGTH)
+    p.write("tests/ANYLEN.cblt", """\
+       TESTSUITE TSTANYLEN 'A parameter of any length'
+
+       WORKING-STORAGE SECTION.
+       01  T-SHORT                   PIC X(3).
+       01  T-LONG                    PIC X(40).
+       01  T-LEN                     PIC 9(4).
+
+       TESTCASE 'the length is the one of the argument'
+           CALL 'ANYLEN' USING T-SHORT T-LEN
+           EXPECT T-LEN TO BE NUMERIC 3
+           CALL 'ANYLEN' USING T-LONG T-LEN
+           EXPECT T-LEN TO BE NUMERIC 40
+""")
+
+
 AMP_CALL = """\
        >>SOURCE FORMAT IS FREE
 *> Synthetic program in free format: the name of a CALL joined with &.

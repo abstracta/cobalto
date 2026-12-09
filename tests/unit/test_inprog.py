@@ -425,6 +425,55 @@ FEE_PROGRAM = program_text("""
 ABEND_MOCK = "MOCK CALL 'DSPTCH'\n    IF WS-ACT = 998\n        STOP RUN\n    END-IF\nEND-MOCK"
 
 
+ANY_LENGTH_PROGRAM = program_text("""
+    MAIN-PARA.
+        MOVE LENGTH OF LK-BUFFER TO LK-LEN
+        GOBACK.
+""", data="""
+    01  WS-ANY                    PIC X(10).
+    LINKAGE SECTION.
+    01  LK-BUFFER                 PIC X ANY LENGTH.
+    01  LK-LEN                    PIC 9(4).
+""", program_id="ANYLEN", using="LK-BUFFER LK-LEN")
+
+
+class AnyLengthTest(TempDirTestCase):
+    """A LINKAGE item with ANY LENGTH or ANY NUMERIC takes its size from
+    the argument of a CALL, which the in-program copy never gets."""
+
+    def generate(self, program):
+        prog_path, _ = self.write_cobol(program, "ANYLEN.cbl")
+        suite_path = self.write("SUITE.cblt", fixed(cases_text("ANYLEN", "CONTINUE")))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return inprog.generate(parse_dsl(suite_path), prog_path, [])
+
+    def test_any_length_in_linkage_is_error_e406(self):
+        with self.assertRaises(InProgramError) as caught:
+            self.generate(ANY_LENGTH_PROGRAM)
+        self.assertEqual(caught.exception.code, "E406")
+        self.assertIn("the LINKAGE item LK-BUFFER (ANYLEN.cbl:7) is ANY LENGTH", caught.exception.kw["detail"])
+        self.assertIn("external suite", caught.exception.kw["detail"])
+
+    def test_any_numeric_in_linkage_is_error_e406(self):
+        program = ANY_LENGTH_PROGRAM.replace("PIC X ANY LENGTH", "PIC 9 ANY NUMERIC")
+        with self.assertRaises(InProgramError) as caught:
+            self.generate(program)
+        self.assertIn("is ANY NUMERIC", caught.exception.kw["detail"])
+
+    def test_the_words_outside_linkage_are_not_the_clause(self):
+        program = (ANY_LENGTH_PROGRAM.replace("PIC X ANY LENGTH", "PIC X(8)")
+                   .replace("MOVE LENGTH OF", "IF WS-ANY = SPACES OR ANY LENGTH OF LK-BUFFER > 0\n"
+                            "        CONTINUE\n    END-IF\n    MOVE LENGTH OF"))
+        writer, _ = self.generate(program)
+        self.assertTrue(any("LK-BUFFER" in ln for ln in writer.lines))
+
+    def test_the_coverage_copy_of_external_mode_keeps_the_item(self):
+        prog_path, _ = self.write_cobol(ANY_LENGTH_PROGRAM, "ANYLEN.cbl")
+        writer, _ = inprog.generate_coverage(prog_path, [])
+        self.assertTrue(any("ANY LENGTH" in ln for ln in writer.lines))
+
+
 STATIC_PROGRAM = program_text("""
     MAIN-PARA.
         CALL STATIC "ROUND2" USING BY REFERENCE WS-FEE
