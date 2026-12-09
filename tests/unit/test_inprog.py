@@ -268,9 +268,10 @@ class StopLeavesTheCopyTest(TempDirTestCase):
 
     def test_run_marks_where_the_case_goes_on(self):
         lines = self.generate(ABEND_PROGRAM, "RUN\nEXPECT WS-A TO BE NUMERIC 10")
-        run = lines.index("PERFORM MAIN-PARA.")
+        run = lines.index("PERFORM MAIN-PARA THRU CBLT-ORIGINAL-END.")
         self.assertEqual(lines[run - 1:run + 3],
-                         ["MOVE 1 TO CBLT-RESUME", "PERFORM MAIN-PARA.", "CBLT-R-1.", "MOVE ZERO TO CBLT-RESUME"])
+                         ["MOVE 1 TO CBLT-RESUME", "PERFORM MAIN-PARA THRU CBLT-ORIGINAL-END.", "CBLT-R-1.",
+                          "MOVE ZERO TO CBLT-RESUME"])
 
     def test_a_call_that_finds_a_run_in_progress_goes_on_after_it(self):
         lines = self.generate(ABEND_PROGRAM, "RUN\nEXPECT WS-A TO BE NUMERIC 10")
@@ -341,7 +342,7 @@ class StopLeavesTheCopyTest(TempDirTestCase):
     def test_a_program_with_no_stop_is_not_called_again(self):
         lines = self.generate(NO_STOP_PROGRAM, "RUN\nEXPECT WS-A TO BE NUMERIC 1")
         self.assertFalse(self.writer.resumable)
-        self.assertIn("PERFORM MAIN-PARA", lines)
+        self.assertIn("PERFORM MAIN-PARA THRU CBLT-ORIGINAL-END", lines)
         self.assertNotIn("CBLT-RESUME", "\n".join(lines))
 
     def test_the_guards_of_the_paragraph_stay(self):
@@ -384,7 +385,7 @@ class StopLeavesTheCopyTest(TempDirTestCase):
 
     def test_a_run_inside_a_statement_is_fine_when_the_program_never_stops(self):
         lines = self.generate(NO_STOP_PROGRAM, "IF WS-A = 0\n    RUN\nEND-IF")
-        self.assertIn("PERFORM MAIN-PARA", lines)
+        self.assertIn("PERFORM MAIN-PARA THRU CBLT-ORIGINAL-END", lines)
 
     def test_nested_run_reads_a_case_of_a_free_format_program(self):
         stmts = parse_dsl(self.write("FREE.cblt", fixed(cases_text(
@@ -472,6 +473,45 @@ class AnyLengthTest(TempDirTestCase):
         prog_path, _ = self.write_cobol(ANY_LENGTH_PROGRAM, "ANYLEN.cbl")
         writer, _ = inprog.generate_coverage(prog_path, [])
         self.assertTrue(any("ANY LENGTH" in ln for ln in writer.lines))
+
+
+FALL_PROGRAM = program_text("""
+    INIT-PARA.
+        MOVE 1 TO WS-STEP.
+    WORK-PARA.
+        MOVE 2 TO WS-STEP.
+""", data="""
+    01  WS-STEP                   PIC 9.
+""", program_id="FALLPROG")
+
+
+class RunToTheEndTest(TempDirTestCase):
+    """RUN performs from the entry to the end of the program, as a CALL
+    does: a flow that falls from one paragraph into the next goes on."""
+
+    def generate(self, program, body="RUN"):
+        prog_path, _ = self.write_cobol(program, "FALLPROG.cbl")
+        suite_path = self.write("SUITE.cblt", fixed(cases_text("FALLPROG", body)))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            writer, _ = inprog.generate(parse_dsl(suite_path), prog_path, [])
+        return [ln.strip() for ln in writer.lines]
+
+    def test_run_goes_through_the_marker_after_the_last_statement(self):
+        lines = self.generate(FALL_PROGRAM)
+        self.assertIn("PERFORM INIT-PARA THRU CBLT-ORIGINAL-END", lines)
+        at = lines.index("MOVE 2 TO WS-STEP.")
+        self.assertEqual(lines[at + 1:at + 4], ["CBLT-ORIGINAL-END.", "EXIT.", "CBLT-FELL-OFF."])
+
+    def test_with_sections_the_marker_is_a_section(self):
+        program = FALL_PROGRAM.replace("INIT-PARA.", "INIT-PART SECTION.\n    INIT-PARA.")
+        lines = self.generate(program)
+        self.assertIn("PERFORM INIT-PART THRU CBLT-ORIGINAL-END", lines)
+        at = lines.index("CBLT-ORIGINAL-END SECTION.")
+        self.assertEqual(lines[at + 1:at + 5], ["CBLT-ORIGINAL-EXIT.", "EXIT.", "CBLT-END SECTION.", "CBLT-FELL-OFF."])
+
+    def test_the_marker_is_there_without_a_run(self):
+        self.assertIn("CBLT-ORIGINAL-END.", self.generate(FALL_PROGRAM, "PERFORM INIT-PARA"))
 
 
 STATIC_PROGRAM = program_text("""
@@ -817,7 +857,7 @@ class DeclarativesStopTest(TempDirTestCase):
                          ["IF CBLT-NOT-STOPPED", "MOVE 2 TO WS-STEP", "END-IF", "IF CBLT-NOT-STOPPED"])
         self.assertEqual(self.after(lines, "OPEN OUTPUT OUT-FILE", 7),
                          ["IF CBLT-NOT-STOPPED", "WRITE OUT-REC FROM IN-REC", "END-IF",
-                          "IF CBLT-NOT-STOPPED", "MOVE 3 TO WS-STEP", "END-IF.", "CBLT-END SECTION."])
+                          "IF CBLT-NOT-STOPPED", "MOVE 3 TO WS-STEP", "END-IF.", "CBLT-ORIGINAL-END SECTION."])
 
     def test_declaratives_with_no_stop_are_copied_as_written(self):
         program = DECL_PROGRAM.replace("            GOBACK\n", "            DISPLAY 'NO INPUT'\n")

@@ -2483,6 +2483,62 @@ def e405(p):
 """))
 
 
+RUN_FALLS = """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. FALLTHRU.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  LK-TOTAL                  PIC 9(4).
+       PROCEDURE DIVISION USING LK-TOTAL.
+       INIT-PARA.
+           MOVE 10 TO LK-TOTAL.
+       WORK-PARA.
+           ADD 5 TO LK-TOTAL.
+       END-PARA.
+           IF LK-TOTAL > 100
+               GOBACK
+           END-IF.
+       LAST-PARA.
+           ADD 1 TO LK-TOTAL.
+"""
+
+
+@scenario("RUN-FALLS", "RUN follows a flow that falls from one paragraph into the next, to the end of the "
+          "program: the in-program suite gets what the external one gets",
+          args=("test", "--coverage"), rc=0,
+          expect=("PASS  in-program: the flow runs to the last statement",
+                  "PASS  external: the flow runs to the last statement",
+                  "Cases: 2  Asserts: 3  Failures: 0  Skipped: 0  Errors: 0",
+                  "paragraphs 4/4  statements 4/5"),
+          absent=("CBLT-E", "fell off the end"))
+def run_falls(p):
+    p.write("src/FALLTHRU.cbl", RUN_FALLS)
+    p.write("tests/FALLIN.cblt", """\
+       TESTSUITE TSTFALLIN 'A flow that falls through, in-program'
+       PROGRAM FALLTHRU
+
+       WORKING-STORAGE SECTION.
+       01  T-TOTAL                   PIC 9(4).
+
+       TESTCASE 'in-program: the flow runs to the last statement'
+           MOVE ZERO TO T-TOTAL
+           RUN USING T-TOTAL
+           EXPECT T-TOTAL TO BE NUMERIC 16
+           VERIFY STOP NEVER HAPPENED
+""")
+    p.write("tests/FALLEX.cblt", """\
+       TESTSUITE TSTFALLEX 'The same program, called'
+
+       WORKING-STORAGE SECTION.
+       01  T-TOTAL                   PIC 9(4).
+
+       TESTCASE 'external: the flow runs to the last statement'
+           MOVE ZERO TO T-TOTAL
+           CALL 'FALLTHRU' USING T-TOTAL
+           EXPECT T-TOTAL TO BE NUMERIC 16
+""")
+
+
 @scenario("E406", "program without PROCEDURE DIVISION", rc=2, expect=("CBLT-E406", "NOPROC", "PROCEDURE DIVISION"))
 def e406(p):
     base_project(p)

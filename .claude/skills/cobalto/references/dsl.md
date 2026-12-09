@@ -81,9 +81,9 @@ A `MOCK` applies only to the `TESTCASE` that declares it, or to all of them if i
 
 ## RUN: executing the original flow
 
-- `RUN` executes the whole original flow through its entry (the first paragraph or section of the `PROCEDURE DIVISION`).
+- `RUN` executes the original flow as a `CALL` of the program does: from the first statement of the `PROCEDURE DIVISION` until the program stops or reaches its last statement.
 - `RUN USING a b c` sets by position the items of `PROCEDURE DIVISION USING` and on return copies back those that are fields, like a `CALL ... BY REFERENCE`. A literal or a figurative constant only goes in.
-- `RUN` executes only the entry. If the main flow falls from one paragraph into the next without a `PERFORM`, use `PERFORM entry THRU last`.
+- A flow that falls from one paragraph or section into the next without a `PERFORM` goes on inside `RUN`. To execute one paragraph only, `PERFORM` it (an internal case).
 - Write `RUN` as a statement of its own at the top level of the case, never inside an `IF` or an inline `PERFORM`.
 
 ## Examples
