@@ -78,7 +78,8 @@ check(guard.count("IF CBLT-NOT-STOPPED") == 6 and "SET CBLT-STOPPED TO TRUE" in 
       "GUARD: 6 guards in the copy (5 in 0000-MAIN, 1 in 1000-WORK) and the flag")
 sects = open(os.path.join(HERE, "build", "TSTSECTS.cbl")).read()
 check(sects.count("IF CBLT-NOT-STOPPED") == 8, "SECTS: 8 guards in the copy (7 in 0000-START, 1 in 1000-CHECK)")
-check("PERFORM MAIN" in sects, "RUN on SECTS executes the entry SECTION (PERFORM MAIN)")
+check("PERFORM MAIN THRU CBLT-ORIGINAL-END" in sects,
+      "RUN on SECTS executes from the entry SECTION to the end of the program (PERFORM MAIN THRU ...)")
 # a stop reached from RUN leaves the copy, and the driver calls it again (#53)
 leaves = r"IF CBLT-RESUME NOT = ZERO\n +EXIT PROGRAM\n"
 check(len(re.findall(leaves, sects)) == 3 and len(re.findall(leaves, guard)) == 3,

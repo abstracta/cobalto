@@ -59,6 +59,7 @@ from .model import CALL_NO_MOCK_EXPECTED, CALL_NO_MOCK_MESSAGE, SQL_NO_MOCK_EXPE
 RC_STOP = "CBLT-RC-STOP"      # RETURN-CODE at the first stop of the case
 RESUME = "CBLT-RESUME"        # the RUN in progress: where the copy goes on when it is called again
 MORE = "CBLT-MORE"            # "N" when the copy has run its last case (see driver.DRIVER_TEST_AGAIN)
+ORIGINAL_END = "CBLT-ORIGINAL-END"   # right after the last statement of the program: where a RUN ends
 RUN_MARK = "CBLT-RUN-MARK"    # stands for a RUN in nested_run
 FILE_OPS = ("READ", "WRITE", "REWRITE", "DELETE", "START", "OPEN", "CLOSE")
 CLOCK_KINDS = ("DATE", "DATE YYYYMMDD", "DAY", "DAY YYYYDDD", "DAY-OF-WEEK", "TIME")
@@ -1293,7 +1294,10 @@ class Generator:
             lib_call(w, 'CALL "CBLTLT" USING CBLT-CTX', origin)
 
     def emit_run(self, text, origin):
-        """RUN [USING a b c]: executes the original flow through its entry.
+        """RUN [USING a b c]: executes the original flow from its entry to
+        the end of the program (emit_original_end), as a CALL of the
+        program does: a flow that falls from one paragraph or section into
+        the next goes on, until a stop or the last statement.
         The arguments are moved to the PROCEDURE DIVISION USING items
         (which live in WORKING-STORAGE in the copy) by position, and on
         return they are copied back to those that are fields (CALL BY
@@ -1321,11 +1325,11 @@ class Generator:
             # the copy goes to the paragraph that follows (CBLT-RESUME-AT)
             self.resume_points += 1
             w.b(f"MOVE {self.resume_points} TO {RESUME}", origin)
-            w.b(f"PERFORM {self.entry}.", origin)
+            w.b(f"PERFORM {self.entry} THRU {ORIGINAL_END}.", origin)
             w.a(f"CBLT-R-{self.resume_points}.", origin)
             w.b(f"MOVE ZERO TO {RESUME}", origin)
         else:
-            w.b(f"PERFORM {self.entry}", origin)
+            w.b(f"PERFORM {self.entry} THRU {ORIGINAL_END}", origin)
         if self.keep_rc:
             w.b("IF CBLT-STOPPED", origin)
             w.b(f"MOVE {RC_STOP} TO RETURN-CODE", origin, 4)
@@ -1448,6 +1452,21 @@ class Generator:
         for k in range(0, len(labels), 4):
             w.b(" ".join(labels[k:k + 4]), None, 4)
         w.b(f"DEPENDING ON {RESUME}.", None, 4)
+
+    def emit_original_end(self):
+        """The paragraph or section right after the last statement of the
+        original program: where the PERFORM ... THRU of a RUN ends. A
+        program that reaches its last statement with no stop returns to
+        its caller, and so does the RUN. Reached any other way (a PERFORM
+        of the test case whose paragraph falls or jumps out of its range),
+        it does nothing and the flow goes on to CBLT-FELL-OFF."""
+        w = self.w
+        if self.p.has_sections:
+            w.a(f"{ORIGINAL_END} SECTION.")
+            w.a("CBLT-ORIGINAL-EXIT.")
+        else:
+            w.a(f"{ORIGINAL_END}.")
+        w.b("EXIT.")
 
     def emit_fell_off(self):
         """Last paragraph of the copy: only reached if the original flow
@@ -1612,6 +1631,7 @@ class Generator:
             w.a("CBLT-ORIGINAL SECTION." if p.has_sections else "CBLT-ORIGINAL-MAIN.")
         self.emit_range(b, p.procedure_end)
         self.emit_noncode(T[p.procedure_end - 1].line + 1 if p.procedure_end > 0 else 1)
+        self.emit_original_end()
         self.emit_fell_off()
         w.a(f"END PROGRAM {s.id}.")
         return self.w
