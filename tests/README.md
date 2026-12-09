@@ -22,6 +22,12 @@ The extension has its own: `npm run lint` and `npm test` in [`vscode-cobalto/`](
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs these layers on every push to `main` and every pull request: the CLI ones on Linux, and the lint, unit tests and packaging of the extension. On a release tag of the CLI it also runs the CLI ones on macOS. [`.github/workflows/release.yml`](../.github/workflows/release.yml) builds the package, installs the wheel in a clean environment and runs the example regression with it, on the pull requests that touch the packaging and before every release.
 
+## Defects found in code from somewhere else
+
+Several scenarios of the `cli` layer come from defects found by running Cobalto on a real system, not on the examples: `COPY-COMMENT`, `COPY-LEADING`, `PERFORM-FOREVER`, `UNTIL-EXIT`, `CALL-STATIC`, `W315`, `ENTRY-USING`, `E406-ANY-LENGTH`, `ANY-LENGTH`. The [reference](../docs/reference.md#checked-against-real-world-code) says which system and what was measured.
+
+The rule for such a defect: it enters this repository as a synthetic reproduction, never as the code it was found in. Reduce it to the smallest made-up program that shows it, with made-up names and data, and add that program as a scenario of `tests/cli/selftest.py` and as a unit test of the module that had the defect. The original program, its copybooks and its data stay out of the repository, of the issue and of the pull request, whatever its license.
+
 ## The examples are a demo, and they fail on purpose
 
 Two test cases of the example project fail by design: one shows what a failure looks like in the report and the other finds a defect seeded in a program. `cobalto test` therefore ends with exit code 1 in `examples/`, the same code a real regression would give.
