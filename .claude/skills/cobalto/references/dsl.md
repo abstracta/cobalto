@@ -156,6 +156,7 @@ Internal case on a paragraph, with the `CALL` mocked:
 
 - A paragraph that uses `NEXT SENTENCE` cannot be mocked (`CBLT-E405`). Only paragraphs are mocked, not sections.
 - Nested programs or several programs per file do not support in-program mode (`CBLT-E406`).
+- A program with a `LINKAGE` item of `ANY LENGTH` or `ANY NUMERIC` does not support in-program mode either (`CBLT-E406`): the item takes its size from the argument of a real `CALL`. Test it with an external suite (no `PROGRAM`).
 - A character in column 7 that is not an indicator (anything but a space, `*`, `/`, `-`, `D`, `d`, `$` or `>>`) is lost in the in-program copy and in the coverage copy. When the program is in `sources`, the original is compiled and GnuCOBOL rejects the line (`CBLT-E201`); with `--coverage` that program is not instrumented (`CBLT-W305`). A program the build does not compile stops the run with `CBLT-E406`. Fix the line of the program; the suite is not the cause.
 - Literals joined with `&` work in-program, in both formats. Two cases stop the build with `CBLT-E406`, and both are fixed in the program: a `MOCK CALL` or `VERIFY CALL` on a program with `CALL "A" & "B"` (write the name as one literal), and a literal with a prefix, such as `X"..."`, too long for a line of the free-format copy (split it with `&`).
 - There are no transitive mocks: a `CALL` inside B while A is under test is not mocked; B is tested with its own suite.
