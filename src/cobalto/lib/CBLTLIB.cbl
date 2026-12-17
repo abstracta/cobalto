@@ -339,6 +339,9 @@
                10  WS-PROG-N         PIC 9(5).
        01  WS-HITS.
            05  WS-HIT                PIC 9(9) OCCURS 30000 TIMES.
+      *> Intermediate subscript for compiler portability.
+      *> Enterprise COBOL 6.4 does not allow nested subscripting.
+       01  WS-HIT-SUB                PIC 9(9) VALUE 0.
        01  WS-P                      PIC 9(3) VALUE 0.
        01  WS-I                      PIC 9(5) VALUE 0.
        01  WS-CUR-P                  PIC 9(3) VALUE 1.
@@ -376,7 +379,8 @@
                    MOVE L-N TO WS-PROG-N(WS-P)
                    ADD L-N TO WS-USED
                    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > L-N
-                       MOVE ZERO TO WS-HIT(WS-PROG-BASE(WS-P) + WS-I)
+                     COMPUTE WS-HIT-SUB = (WS-PROG-BASE(WS-P) + WS-I)
+                     MOVE ZERO TO WS-HIT(WS-HIT-SUB)
                    END-PERFORM
                    MOVE "Y" TO WS-FOUND
                END-IF
@@ -384,7 +388,8 @@
            IF WS-FOUND = "Y"
                PERFORM VARYING WS-I FROM 1 BY 1
                    UNTIL WS-I > L-N OR WS-I > WS-PROG-N(WS-P)
-                   ADD L-HIT(WS-I) TO WS-HIT(WS-PROG-BASE(WS-P) + WS-I)
+                   COMPUTE WS-HIT-SUB = (WS-PROG-BASE(WS-P) + WS-I)
+                   ADD L-HIT(WS-I) TO WS-HIT(WS-HIT-SUB)
                    MOVE ZERO TO L-HIT(WS-I)
                END-PERFORM
            END-IF.
@@ -396,11 +401,13 @@
                    ADD 1 TO WS-CUR-P
                    MOVE ZERO TO WS-CUR-I
                ELSE
-                   IF WS-HIT(WS-PROG-BASE(WS-CUR-P) + WS-CUR-I) > 0
+                   COMPUTE WS-HIT-SUB =
+                      (WS-PROG-BASE(WS-CUR-P) + WS-CUR-I)
+                   IF WS-HIT(WS-HIT-SUB) > 0
                        MOVE "C" TO L-OP
                        MOVE WS-PROG-NAME(WS-CUR-P) TO L-NAME
                        MOVE WS-CUR-I TO L-N
-                       MOVE WS-HIT(WS-PROG-BASE(WS-CUR-P) + WS-CUR-I)
+                       MOVE WS-HIT(WS-HIT-SUB)
                            TO L-HIT(1)
                    END-IF
                END-IF
