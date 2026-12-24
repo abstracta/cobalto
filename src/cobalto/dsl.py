@@ -6,15 +6,25 @@ from typing import NamedTuple, Optional
 
 from .cobolgen import AREA_B, CobolWriter, cut, width
 from .cobparse import fixed_columns
+from .dli import parse_pattern
 from .messages import CobaltoError
 
 KW = re.compile(r"^\s*(TESTSUITE|TESTCASE|BEFORE-EACH|END-BEFORE|AFTER-EACH|END-AFTER|"
                 r"IGNORE|EXPECT|WORKING-STORAGE|PROGRAM|MOCK|END-MOCK|VERIFY|RUN|ON)(?![A-Za-z0-9-])(.*)$", re.I)
-MOCK_RE = re.compile(r"^(PARAGRAPH|CALL|FILE|SQL|CLOCK)(?:\s+(.+?))?\s*$", re.I)
+MOCK_RE = re.compile(r"^(PARAGRAPH|CALL|FILE|SQL|DLI|CLOCK)(?:\s+(.+?))?\s*$", re.I)
 MOCK_ON_RE = re.compile(r"^(READ|WRITE|REWRITE|DELETE|START|OPEN|CLOSE)(\s+AT\s+END)?\s*$", re.I)
 CLOCK_RE = re.compile(r"^\s*(DATE|DAY|TIME|DAY-OF-WEEK)(?:\s+(YYYYMMDD|YYYYDDD))?\s+('[^']*'|\"[^\"]*\")\s*$", re.I)
-VERIFY_KINDS = ("PARAGRAPH", "CALL", "READ", "WRITE", "REWRITE", "DELETE", "START", "OPEN", "CLOSE", "SQL", "CLOCK", "STOP")
-NO_NAME_KINDS = ("SQL", "CLOCK", "STOP")
+VERIFY_KINDS = ("PARAGRAPH", "CALL", "READ", "WRITE", "REWRITE", "DELETE", "START", "OPEN", "CLOSE", "SQL", "DLI", "CLOCK", "STOP")
+NO_NAME_KINDS = ("SQL", "DLI", "CLOCK", "STOP")
+
+
+def check_dli_name(n, what, name):
+    try:
+        parse_pattern(name)
+    except ValueError as e:
+        raise DslError(n, f"{what} DLI takes 'FUNCTION [SEGMENT] [options]': {e}")
+
+
 # The VERIFY counters of the in-program copy are PIC 9(COUNTER_DIGITS) and
 # stop at their largest value instead of wrapping to zero. A stopped
 # counter means "at least that many", so the largest count a VERIFY
@@ -174,7 +184,7 @@ def check_when(n, kind, cond, line, what):
 def parse_verify(n, rest, line=""):
     toks = rest.split()
     if not toks or toks[0].upper() not in VERIFY_KINDS:
-        raise DslError(n, "VERIFY needs PARAGRAPH, CALL, READ, WRITE, REWRITE, DELETE, START, OPEN, CLOSE, SQL, CLOCK or STOP")
+        raise DslError(n, "VERIFY needs PARAGRAPH, CALL, READ, WRITE, REWRITE, DELETE, START, OPEN, CLOSE, SQL, DLI, CLOCK or STOP")
     kind, name = toks[0].upper(), None
     after = rest.strip()[len(toks[0]):].strip()
     quoted = re.match(r"""^('[^']*'|"[^"]*")(.*)$""", after)
@@ -186,6 +196,8 @@ def parse_verify(n, rest, line=""):
         name, after = toks[1], after[len(toks[1]):]
     if name is None and kind not in NO_NAME_KINDS:
         raise DslError(n, f"VERIFY {kind} needs a name")
+    if kind == "DLI":
+        check_dli_name(n, "VERIFY", name)
     cond = None
     head, when = split_when(after)
     if when is not None and not head:
@@ -265,11 +277,14 @@ def parse_dsl(path):
                     raise DslError(n, "MOCK can only go inside a TESTCASE or BEFORE-EACH")
                 mm = MOCK_RE.match(rest)
                 if not mm:
-                    raise DslError(n, "MOCK needs PARAGRAPH name, CALL 'PROG', FILE name, SQL ['text'] or CLOCK")
+                    raise DslError(n, "MOCK needs PARAGRAPH name, CALL 'PROG', FILE name, SQL ['text'], DLI ['function [segment] [options]'] or CLOCK")
                 kind, name = mm.group(1).upper(), (mm.group(2) or "").strip()
                 # an SQL text without quotes is SQL, which has a WHEN of its
                 # own (CASE WHEN): only a quoted one can be followed by a WHEN
-                if kind == "CLOCK" or (kind == "SQL" and not name.startswith(("'", '"'))):
+                if kind == "DLI":
+                    check_dli_name(n, "MOCK", name)
+                    cond = None
+                elif kind == "CLOCK" or (kind == "SQL" and not name.startswith(("'", '"'))):
                     cond = None
                 else:
                     name, cond = split_when(name)

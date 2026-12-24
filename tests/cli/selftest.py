@@ -3409,6 +3409,134 @@ def sort_table(p):
 """)
 
 
+# --- EXEC DLI without a translator ("exec_dli": "mock") --------------------
+# The programs and suites are in tests/fixtures/dli: ORDPURGE reads orders
+# with GN and GNP, deletes with DLET and takes a CHKP; ORDCLOSE restarts with
+# XRST and SYMCHKP and reads two databases.
+DLI_FIXTURES = os.path.join(os.path.dirname(HERE), "fixtures", "dli")
+
+
+def dli_fixture(p, program="ORDPURGE"):
+    for rel in (f"src/{program}.cbl", f"tests/{program}.cblt"):
+        with open(os.path.join(DLI_FIXTURES, rel), encoding="utf-8") as fh:
+            p.write(rel, fh.read())
+
+
+def dli_suite(p, old, new, program="ORDPURGE"):
+    """A fixture with one edit of its suite."""
+    dli_fixture(p, program)
+    path = os.path.join(p.root, "tests", f"{program}.cblt")
+    with open(path, encoding="utf-8") as fh:
+        suite = fh.read()
+    assert old in suite, old
+    p.write(f"tests/{program}.cblt", suite.replace(old, new, 1))
+
+
+@scenario("OK-DLI", "EXEC DLI with no translator and no database: GN, GNP, DLET, CHKP mocked",
+          args=("test", "--coverage"), rc=0,
+          expect=("CBLT-W309", "PASS  an empty database only checkpoints",
+                  "PASS  only the cancelled item is deleted", "Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("CBLT-E", "CBLT-W316", "CBLT-W317"))
+def ok_dli(p):
+    dli_fixture(p)
+
+
+@scenario("W316", "a DL/I command reached with no MOCK DLI fails the case and names the command", rc=1,
+          expect=("CBLT-W316", "(CHKP ID(WS-CHKP-ID))", "ORDPURGE.cbl:", "a MOCK DLI for this command"))
+def w316(p):
+    dli_suite(p, "           MOCK DLI 'CHKP'\n           END-MOCK\n", "")
+
+
+@scenario("W317", "a DIBSTAT that would end the program fails the case", rc=1,
+          expect=("CBLT-W317", "(GN ORDROOT) left DIBSTAT 'AI'", "ORDPURGE.cbl:"))
+def w317(p):
+    dli_suite(p, 'MOVE "GB" TO DIBSTAT', 'MOVE "AI" TO DIBSTAT')
+
+
+@scenario("OK-DLI-RESTART", "XRST and SYMCHKP mocked, and commands told apart by their WHERE and their PCB", rc=0,
+          expect=("PASS  a normal start begins with the first order", "PASS  a restart goes on after the checkpoint",
+                  "PASS  an order of a blocked customer stays open", "Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("CBLT-E", "CBLT-W304", "CBLT-W316", "CBLT-W317"))
+def ok_dli_restart(p):
+    dli_fixture(p, "ORDCLOSE")
+
+
+@scenario("W317-XRST", "a status other than blanks after an XRST fails the case", rc=1,
+          expect=("CBLT-W317", "(XRST) left DIBSTAT 'GE'", "ORDCLOSE.cbl:"))
+def w317_xrst(p):
+    dli_suite(p, 'MOVE "00000003" TO DIBSEGM', 'MOVE "GE" TO DIBSTAT', "ORDCLOSE")
+
+
+@scenario("E200-DLI-NAME", "a MOCK DLI whose text names no command says why", rc=2,
+          expect=("CBLT-E200", "OFFSET is not an option of GN"))
+def e200_dli_name(p):
+    dli_suite(p, "MOCK DLI 'GN ORDROOT'", "MOCK DLI 'GN ORDROOT OFFSET(2)'")
+
+
+@scenario("DLI-MIXED", "programs with and without EXEC DLI in one project: the others build and run as before", rc=0,
+          expect=("PASS  one plus one", "PASS  only the cancelled item is deleted", "Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("CBLT-E",))
+def dli_mixed(p):
+    dli_fixture(p)
+    p.write("src/PLUS.cbl", """\
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. PLUS.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  N                         PIC 9.
+       PROCEDURE DIVISION USING N.
+       0000-MAIN.
+           ADD 1 TO N
+           GOBACK.
+""")
+    p.write("tests/PLUS.cblt", """\
+       TESTSUITE TSTPLUS 'plus'
+       WORKING-STORAGE SECTION.
+       01  T-N                       PIC 9 VALUE 1.
+       TESTCASE 'one plus one'
+           CALL 'PLUS' USING T-N
+           EXPECT T-N TO BE NUMERIC 2
+""")
+
+
+@scenario("E107-DLI", "an unknown \"exec_dli\" in the profile", rc=2,
+          expect=("CBLT-E107", '"exec_dli"', "'mok'", "translator, mock"))
+def e107_dli(p):
+    dli_fixture(p)
+    p.profile_from("typo", "gnucobol", exec_dli="mok")
+    p.config(lambda cfg: cfg.update(profile="typo"))
+
+
+@scenario("E406-DLI", "a DL/I option outside the first version stops the build and is named", rc=2,
+          expect=("CBLT-E406", "OFFSET", "ORDPURGE.cbl:"))
+def e406_dli(p):
+    dli_fixture(p)
+    path = os.path.join(p.root, "src", "ORDPURGE.cbl")
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    p.write("src/ORDPURGE.cbl", text.replace("INTO(ORDER-ITEM) SEGLENGTH(4)", "INTO(ORDER-ITEM) OFFSET(2)"))
+
+
+@scenario("E200-DLI", "EXEC DLI in a suite, with no translator", rc=2,
+          expect=("CBLT-E200", "needs a translator"))
+def e200_dli(p):
+    dli_suite(p, "           RUN USING SPACES SPACES",
+              "           EXEC DLI CHKP ID('A') END-EXEC\n           RUN USING SPACES SPACES")
+
+
+@scenario("DLI-TRANSL", "with \"exec_dli\": \"translator\" the copy keeps EXEC DLI for the site's translator",
+          args=("test", "--generate-only"), rc=0, absent=("CBLT-W309", "CBLT-E"))
+def dli_transl(p):
+    dli_fixture(p)
+    p.profile_from("ims", "gnucobol", exec_dli="translator")
+    p.config(lambda cfg: cfg.update(profile="ims"))
+    r = subprocess.run([*CLI, "test", "--generate-only"], cwd=p.root, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    with open(os.path.join(p.root, "build", "TSTPURGE.cbl"), encoding="utf-8") as fh:
+        copy = fh.read()
+    assert "EXEC DLI GN USING PCB(2)" in copy and "DIBBLK" not in copy, copy
+
+
 # --- embedded SQL without a precompiler ("exec_sql": "mock") --------------
 # The programs and suites are in tests/fixtures/sql: an account debit that
 # commits or rolls back, and a cursor with EXEC SQL WHENEVER.

@@ -13,9 +13,10 @@ copies, are not checked in the dialects that have no free format.
 
 It does the same with the in-program copies of the programs with embedded
 SQL in tests/fixtures/sql and in the example project examples/batch-step,
-generated with no precompiler ("exec_sql": "mock"): the SQLCA and the
-rewritten SQL statements in them are Cobalto's. The original programs of
-those folders are not checked: they need a precompiler.
+and with EXEC DLI in tests/fixtures/dli, generated with no precompiler and
+no translator ("exec_sql" and "exec_dli": "mock"): the SQLCA, the DIB and
+the rewritten statements in them are Cobalto's. The original programs of
+those folders are not checked: they need a precompiler or a translator.
 
     python3 tests/dialects/selftest.py              (every dialect)
     python3 tests/dialects/selftest.py ibm-strict   (only that one)
@@ -114,6 +115,8 @@ def main():
         for name, folder, config in (
                 ("sql", SQL_FIXTURES, {"profile": "gnucobol", "sources": ["src/*.cbl"],
                                        "tests": ["tests/*.cblt"], "copybooks": ["src"]}),
+                ("dli", os.path.join(ROOT, "tests", "fixtures", "dli"),
+                 {"profile": "gnucobol", "sources": ["src/*.cbl"], "tests": ["tests/*.cblt"]}),
                 ("batch-step", BATCH_STEP, None)):
             sql_project = os.path.join(tmp, name)
             shutil.copytree(folder, sql_project, ignore=shutil.ignore_patterns("build", ".vscode"))

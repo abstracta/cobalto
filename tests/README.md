@@ -16,7 +16,7 @@ runs every layer of the CLI and ends with 0 when all of them pass; `python3 test
 | `examples` | `python3 tests/examples/selftest.py` | The example projects, `examples/` and `examples/batch-step/`, with each profile that works on one machine, compared with `tests/examples/expected.json` | GnuCOBOL |
 | `dialects` | `python3 tests/dialects/selftest.py` | Everything Cobalto contributes to a build, checked with `cobc -fsyntax-only` in the eight strict dialects of GnuCOBOL. The free-format example program and its copies are not checked in the three that have no free format (COBOL 85, IBM and RM) | GnuCOBOL |
 
-[`fixtures/sql/`](fixtures/sql/) is a small project with embedded SQL and no database: an account debit that commits or rolls back, and a cursor loop with `WHENEVER`. The `cli` layer runs its suites without a precompiler and the `dialects` layer checks the copies generated from it.
+[`fixtures/sql/`](fixtures/sql/) is a small project with embedded SQL and no database: an account debit that commits or rolls back, and a cursor loop with `WHENEVER`. The `cli` layer runs its suites without a precompiler and the `dialects` layer checks the copies generated from it. [`fixtures/dli/`](fixtures/dli/) is the same for `EXEC DLI`, with no translator and no database: a batch step that deletes the cancelled items of every order and takes a checkpoint, and one that closes orders and restarts from its last checkpoint.
 
 The extension has its own: `npm run lint` and `npm test` in [`vscode-cobalto/`](../vscode-cobalto/), plus the checks against a debugger and inside VS Code that its [DEVELOPMENT.md](../vscode-cobalto/DEVELOPMENT.md) describes.
 

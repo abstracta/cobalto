@@ -1,0 +1,58 @@
+       TESTSUITE TSTCLOSE 'close of orders with restart'
+       PROGRAM ORDCLOSE
+
+       WORKING-STORAGE SECTION.
+       01  T-FIRST-READ              PIC 9(6).
+
+       BEFORE-EACH
+           MOVE 0 TO T-FIRST-READ
+           MOCK DLI 'GU ORDROOT LAST'
+               MOVE 3 TO ORDER-ID
+           END-MOCK
+           MOCK DLI 'GHU ORDROOT WHERE(ORDKEY = WS-NEXT)'
+               IF T-FIRST-READ = 0
+                   MOVE WS-NEXT TO T-FIRST-READ
+               END-IF
+               MOVE WS-NEXT TO ORDER-ID
+           END-MOCK
+           MOCK DLI 'GU PCB(3)'
+               MOVE "N" TO CUSTOMER-BLOCKED
+           END-MOCK
+           MOCK DLI 'REPL'
+               EXPECT ORDER-STATE TO BE 'C'
+           END-MOCK
+           MOCK DLI 'SYMCHKP'
+           END-MOCK
+       END-BEFORE
+
+       TESTCASE 'a normal start begins with the first order'
+           MOCK DLI 'XRST'
+           END-MOCK
+           RUN USING SPACES SPACES SPACES
+           EXPECT T-FIRST-READ TO BE NUMERIC 1
+           EXPECT WS-CLOSED TO BE NUMERIC 3
+           VERIFY DLI 'GU' HAPPENED 4 TIMES
+           VERIFY DLI 'GU PCB(2)' HAPPENED ONCE
+           VERIFY DLI "GU CUSTROOT WHERE(CUSTKEY=ORDER-CUSTOMER)" HAPPENED 3 TIMES
+           VERIFY DLI 'SYMCHKP AREA1(WS-RESTART)' HAPPENED 3 TIMES
+
+       TESTCASE 'a restart goes on after the checkpoint'
+           MOCK DLI 'XRST'
+               MOVE "00000003" TO DIBSEGM
+               MOVE 3 TO WS-NEXT
+               MOVE 2 TO WS-CLOSED
+           END-MOCK
+           RUN USING SPACES SPACES SPACES
+           EXPECT T-FIRST-READ TO BE NUMERIC 3
+           EXPECT WS-CLOSED TO BE NUMERIC 3
+           VERIFY DLI 'SYMCHKP' HAPPENED ONCE
+
+       TESTCASE 'an order of a blocked customer stays open'
+           MOCK DLI 'XRST'
+           END-MOCK
+           MOCK DLI 'GU CUSTROOT'
+               MOVE "Y" TO CUSTOMER-BLOCKED
+           END-MOCK
+           RUN USING SPACES SPACES SPACES
+           EXPECT WS-CLOSED TO BE NUMERIC 0
+           VERIFY DLI 'REPL' NEVER HAPPENED

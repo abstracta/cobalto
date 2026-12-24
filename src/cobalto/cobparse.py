@@ -406,7 +406,7 @@ def apply_replacing(lines, reps):
     return out
 
 
-def exec_sql_block(raw, i, fmt):
+def exec_sql_block(raw, i, fmt, pattern=_EXEC_SQL_BLOCK):
     """If the code of line i starts an EXEC SQL ... END-EXEC block, returns
     (index of its last line, the words between EXEC SQL and END-EXEC, the
     text that follows END-EXEC and its period on that line); otherwise
@@ -422,16 +422,16 @@ def exec_sql_block(raw, i, fmt):
         k2, c2, _ = classify(raw[j], fmt)
         if k2 in ("code", "cont"):
             parts.append(c2)
-    m = _EXEC_SQL_BLOCK.match(" ".join(parts))
+    m = pattern.match(" ".join(parts))
     if not m:
         return None
     return j, m.group(1).split(), m.group(3).strip()
 
 
-def has_exec_sql(path):
+def has_exec(path, interface):
     """Whether the code of a source file (not its comments, not its
-    copybooks) contains EXEC SQL: without a precompiler it cannot be
-    compiled. The source is read as load_lines reads it, so that a byte that
+    copybooks) contains EXEC interface (SQL or DLI): without a precompiler
+    or a translator it cannot be compiled. The source is read as load_lines reads it, so that a byte that
     is not UTF-8 takes one column, as it does for the compiler."""
     with open(path, encoding="utf-8", errors="surrogateescape") as fh:
         raw = fh.read().splitlines()
@@ -442,7 +442,15 @@ def has_exec_sql(path):
         if kind in ("code", "cont"):
             code.append(without_comment(c))
     text = re.sub(r"""'(?:[^']|'')*'|"(?:[^"]|"")*\"""", " ", " ".join(code))
-    return re.search(r"(?<![A-Za-z0-9-])EXEC\s+SQL" + _NAME_END, text, re.I) is not None
+    return re.search(r"(?<![A-Za-z0-9-])EXEC\s+" + interface + _NAME_END, text, re.I) is not None
+
+
+def has_exec_sql(path):
+    return has_exec(path, "SQL")
+
+
+def has_exec_dli(path):
+    return has_exec(path, "DLI")
 
 
 def static_links(path):
@@ -1359,9 +1367,16 @@ class Program:
         return out
 
     def sql_sites(self):
+        return self.exec_sites("SQL")
+
+    def dli_sites(self):
+        return self.exec_sites("DLI")
+
+    def exec_sites(self, interface):
+        """[(statement, text between EXEC interface and END-EXEC)]."""
         out = []
         for st in self.statements:
-            if st.verb == "EXEC" and self.up(st.start + 1) == "SQL":
+            if st.verb == "EXEC" and self.up(st.start + 1) == interface:
                 text = " ".join(self.tokens[j].text for j in range(st.start + 2, st.end - (1 if st.terminated else 0)))
                 out.append((st, text))
         return out

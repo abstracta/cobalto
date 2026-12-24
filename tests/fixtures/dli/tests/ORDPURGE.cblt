@@ -1,0 +1,50 @@
+       TESTSUITE TSTPURGE 'purge of cancelled order items'
+       PROGRAM ORDPURGE
+
+       WORKING-STORAGE SECTION.
+       01  T-ORDERS                  PIC 9.
+       01  T-ITEMS                   PIC 9.
+
+       BEFORE-EACH
+           MOVE 0 TO T-ORDERS T-ITEMS
+           MOCK DLI 'CHKP'
+           END-MOCK
+       END-BEFORE
+
+       TESTCASE 'an empty database only checkpoints'
+           MOCK DLI 'GN ORDROOT'
+               MOVE "GB" TO DIBSTAT
+           END-MOCK
+           RUN USING SPACES SPACES
+           EXPECT WS-DELETED TO BE NUMERIC 0
+           VERIFY DLI 'GN' HAPPENED ONCE
+           VERIFY DLI 'CHKP' HAPPENED ONCE
+           VERIFY DLI 'DLET' NEVER HAPPENED
+
+       TESTCASE 'only the cancelled item is deleted'
+           MOCK DLI 'GN ORDROOT'
+               ADD 1 TO T-ORDERS
+               IF T-ORDERS = 1
+                   MOVE 100001 TO ORDER-ID
+               ELSE
+                   MOVE "GB" TO DIBSTAT
+               END-IF
+           END-MOCK
+           MOCK DLI 'GNP ORDITEM'
+               ADD 1 TO T-ITEMS
+               EVALUATE T-ITEMS
+                   WHEN 1
+                       MOVE "C" TO ITEM-STATE
+                   WHEN 2
+                       MOVE "A" TO ITEM-STATE
+                   WHEN OTHER
+                       MOVE "GE" TO DIBSTAT
+               END-EVALUATE
+           END-MOCK
+           MOCK DLI 'DLET'
+               EXPECT ITEM-STATE TO BE 'C'
+           END-MOCK
+           RUN USING SPACES SPACES
+           EXPECT WS-DELETED TO BE NUMERIC 1
+           VERIFY DLI 'GNP ORDITEM' HAPPENED 3 TIMES
+           VERIFY DLI 'DLET ORDITEM' HAPPENED ONCE

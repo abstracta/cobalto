@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Syntax highlighting for `MOCK DLI` and `VERIFY DLI`.
+
 ## 0.1.3
 
 - The installation steps install the Cobalto CLI from PyPI (`pip install cobalto`, published with CLI 0.8.0), in a virtual environment in the project folder, where the extension finds it by itself. They also say to keep `.venv/` and `build/` out of version control.
