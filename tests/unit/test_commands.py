@@ -187,8 +187,8 @@ class DebugSuiteLeftOutTest(TempDirTestCase):
         self.assertEqual(str(e), "CBLT-E502: debug: suite 'TSTA' cannot be debugged with profile "
                                  f"'gnucobol-debug': it is left out of the run because the build does not include "
                                  f"{os.path.join('src', 'ACCTSRC.cbl')}, {os.path.join('src', 'OTHERSQL.cbl')}, "
-                                 "which it calls (CBLT-W311); a program with EXEC SQL is tested with an in-program "
-                                 "suite (PROGRAM and MOCK SQL)")
+                                 "which it calls (CBLT-W311); a program with EXEC SQL or EXEC DLI is tested "
+                                 "with an in-program suite (PROGRAM and MOCK SQL or MOCK DLI)")
         # each warning once: W309 for each program left out of the build,
         # W311 for each program the suite calls
         self.assertEqual(err.count(f"CBLT-W309: {os.path.join('src', 'ACCTSRC.cbl')} "), 1)

@@ -15,6 +15,8 @@ PROFILES_DIR = os.path.join(HERE, "profiles")    # one file per built-in profile
 # ("precompiler", the default) or not ("mock": every EXEC SQL is mocked or
 # fails its test case, see inprog).
 EXEC_SQL_MODES = ("precompiler", "mock")
+# "exec_dli" of a profile: whether its build has a translator for EXEC DLI
+EXEC_DLI_MODES = ("translator", "mock")
 
 # What a cblt.json does not say. "lib" defaults to LIB_DIR.
 DEFAULTS = {"profile": "gnucobol", "sources": ["src/*.cbl"], "tests": ["tests/*.cblt", "tests/*.cbl"],
@@ -72,9 +74,10 @@ def profile_of(cfg, name=None):
     if name not in cfg["profiles"]:
         raise CobaltoError("E101", profile=name, available=", ".join(cfg["profiles"]))
     prof = cfg["profiles"][name]
-    value = prof.get("exec_sql", EXEC_SQL_MODES[0])
-    if value not in EXEC_SQL_MODES:
-        raise CobaltoError("E107", profile=name, value=value, valid=", ".join(EXEC_SQL_MODES))
+    for key, modes in (("exec_sql", EXEC_SQL_MODES), ("exec_dli", EXEC_DLI_MODES)):
+        value = prof.get(key, modes[0])
+        if value not in modes:
+            raise CobaltoError("E107", profile=name, field=key, value=value, valid=", ".join(modes))
     return name, prof
 
 

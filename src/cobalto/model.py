@@ -51,3 +51,11 @@ SQL_NO_MOCK_MESSAGE = "SQL without a MOCK at "
 # itself (CBLT-W314).
 CALL_NO_MOCK_EXPECTED = "a MOCK CALL WHEN for this call"
 CALL_NO_MOCK_MESSAGE = "CALL with no matching WHEN at "
+
+# The same for a DL/I command with "exec_dli": "mock": reached with no MOCK
+# DLI, or left by its mock with a DIBSTAT that ends a program.
+DLI_NO_MOCK_EXPECTED = "a MOCK DLI for this command"
+DLI_NO_MOCK_MESSAGE = "DL/I without a MOCK at "
+DLI_STATUS_EXPECTED = "a DIBSTAT that returns to the program"
+DLI_STATUS_MESSAGE = "DL/I status ends the program at "
+DLI_STATUS_ACTUAL = " DIBSTAT "      # between the command and the code

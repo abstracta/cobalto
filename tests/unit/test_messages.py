@@ -38,16 +38,16 @@ class MutedWarningsTest(unittest.TestCase):
     def test_a_warning_inside_is_not_printed_and_one_after_it_is(self):
         def body():
             with muted_warnings():
-                warn("W309", program="src/A.cbl")
-            warn("W309", program="src/B.cbl")
-        self.assertEqual(self.warn_to_text(body), msg("W309", program="src/B.cbl") + "\n")
+                warn("W309", program="src/A.cbl", interface="SQL", tool="precompiler", field="exec_sql")
+            warn("W309", program="src/B.cbl", interface="SQL", tool="precompiler", field="exec_sql")
+        self.assertEqual(self.warn_to_text(body), msg("W309", program="src/B.cbl", interface="SQL", tool="precompiler", field="exec_sql") + "\n")
 
     def test_the_mute_ends_when_an_error_leaves_it(self):
         def body():
             with self.assertRaises(CobaltoError):
                 with muted_warnings():
                     raise CobaltoError("E100", patterns=["tests/*.cblt"])
-            warn("W309", program="src/B.cbl")
+            warn("W309", program="src/B.cbl", interface="SQL", tool="precompiler", field="exec_sql")
         self.assertIn("src/B.cbl", self.warn_to_text(body))
 
     def test_mutes_nest(self):
@@ -55,7 +55,7 @@ class MutedWarningsTest(unittest.TestCase):
             with muted_warnings():
                 with muted_warnings():
                     pass
-                warn("W309", program="src/A.cbl")
+                warn("W309", program="src/A.cbl", interface="SQL", tool="precompiler", field="exec_sql")
         self.assertEqual(self.warn_to_text(body), "")
 
 

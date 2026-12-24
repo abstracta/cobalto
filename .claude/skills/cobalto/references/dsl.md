@@ -44,7 +44,7 @@ A subscripted field is written without a space before the parenthesis: `EXPECT T
 
 In in-program mode the program's `LINKAGE` items move to `WORKING-STORAGE` in the copy, so they are set with `MOVE`. The original program is still compiled separately, so suites of both modes can coexist on the same program.
 
-External mode suits a subprogram whose whole logic runs in one `CALL` and that touches no files, SQL or other programs. A batch program without parameters, or one with files, needs in-program mode to be able to mock what is external.
+External mode suits a subprogram whose whole logic runs in one `CALL` and that touches no files, SQL, DL/I or other programs. A batch program without parameters, or one with files, needs in-program mode to be able to mock what is external.
 
 ## Mocks (only with `PROGRAM`)
 
@@ -55,6 +55,7 @@ External mode suits a subprogram whose whole logic runs in one `CALL` and that t
 | `MOCK CALL 'PROG' WHEN condition` … `END-MOCK` | Only the `CALL`s to that program in which the condition holds, such as one activity of a dispatcher |
 | `MOCK FILE file` … `END-MOCK` | `OPEN`, `CLOSE`, `READ`, `WRITE`, `REWRITE`, `DELETE` and `START` on that file |
 | `MOCK SQL ['text']` … `END-MOCK` | The `EXEC SQL` statements (all of them, or those that contain the text); the block sets the host variables and `SQLCODE`. When several cover a statement, the one with the longest text applies. Declarations (`INCLUDE`, `DECLARE`, `WHENEVER`) are neither mocked nor counted |
+| `MOCK DLI ['function [segment] [options]']` … `END-MOCK` | The `EXEC DLI` commands (all of them, those of a function, `'GNP'`, those of a function on a segment, `'GNP ORDITEM'`, or only the ones that have some options as the program writes them, `'GU ORDROOT WHERE(ORDKEY = WS-KEY)'`, `'GN ORDROOT PCB(2)'`); the block sets the `INTO` areas and `DIBSTAT`. One that names the segment applies before one that does not, and then the longest text, also between a test case and `BEFORE-EACH`: to replace a mock of `BEFORE-EACH`, repeat its text. `'GN'` does not cover `GNP`. The segment is that of the last `SEGMENT` option |
 | `MOCK CLOCK` … `END-MOCK` | The `ACCEPT ... FROM DATE/DAY/TIME` statements, with lines `DATE 'yymmdd'`, `DATE YYYYMMDD '...'`, `DAY 'yyddd'`, `DAY YYYYDDD '...'`, `DAY-OF-WEEK 'd'`, `TIME 'hhmmsscc'` |
 
 Inside `MOCK FILE` go the blocks `ON READ`, `ON READ AT END`, `ON WRITE`, `ON REWRITE`, `ON DELETE`, `ON START`, `ON OPEN` and `ON CLOSE`. Without blocks, every operation is a no-op with `FILE STATUS` "00" and `READ` returns end of file.
@@ -71,7 +72,7 @@ A `MOCK` applies only to the `TESTCASE` that declares it, or to all of them if i
 
 ## Count verifications (only with `PROGRAM`)
 
-`VERIFY PARAGRAPH name`, `VERIFY CALL 'PROG'`, `VERIFY READ|WRITE|REWRITE|DELETE|START|OPEN|CLOSE file`, `VERIFY SQL`, `VERIFY CLOCK` and `VERIFY STOP`, followed by a count form:
+`VERIFY PARAGRAPH name`, `VERIFY CALL 'PROG'`, `VERIFY READ|WRITE|REWRITE|DELETE|START|OPEN|CLOSE file`, `VERIFY SQL`, `VERIFY DLI`, `VERIFY CLOCK` and `VERIFY STOP`, followed by a count form:
 
 `HAPPENED ONCE` · `HAPPENED n TIMES` · `NEVER HAPPENED` · `HAPPENED AT LEAST n TIMES` · `HAPPENED NO MORE THAN n TIMES`
 
@@ -166,6 +167,7 @@ Internal case on a paragraph, with the `CALL` mocked:
 - The `STOP RUN`, `GOBACK` and `EXIT PROGRAM` in the `DECLARATIVES` of the program are stops like the others: `VERIFY STOP` counts them and `RETURN-CODE` is the one at the stop. To test an I/O error procedure, let the file statement fail for real (a file that does not exist), since a `MOCK FILE` never runs the `DECLARATIVES`, not even with an error status set in `ON OPEN`. The statements inside the `DECLARATIVES` are not mocked or counted: a `CALL` there runs as written, and a `MOCK CALL` of a program that only they call is `CBLT-E402`. Reached from a `PERFORM` of the case, what follows the file statement whose error ran the declarative, in its paragraph, does not run, but a `READ` in a loop that the declarative does not end runs forever: enter that flow with `RUN`.
 - In a program that has a stop, `RUN` goes at the top level of the case: not inside an `IF`, an inline `PERFORM` or another statement, and not after a statement that still needs its `END-xxx` or its period (`CBLT-E200` otherwise).
 - A real file that the program had open when it stopped stays open: mock it, or `CLOSE` it in the case after `RUN`, or the next case that opens it ends the suite with an error.
+- `EXEC DLI` depends on the profile's `exec_dli`. With `"mock"` (the built-in GnuCOBOL profiles), there is no translator and no database: the copy declares the DIB, every command starts as a success, and one reached with no `MOCK DLI` fails the case and ends it (`CBLT-W316`), so each case mocks every command it goes through, `CHKP` included. End a loop of `GN` with `MOVE "GB" TO DIBSTAT` and one of `GNP` with `"GE"`, counting the calls in a `T-*` field. A `DIBSTAT` that does not come back to the program after that command fails the case (`CBLT-W317`). A command or option outside the reference's list is `CBLT-E406`. An `XRST` starts as a normal start, with `DIBSEGM` blank; for a restart, move the checkpoint ID to `DIBSEGM` and fill the areas. The mock does not check that the options of a command are right, only that they are there: say so in the report. A suite cannot contain `EXEC DLI` in this mode. The original program is left out of the build (`CBLT-W309`), as one with SQL is.
 - Embedded SQL depends on the profile's `exec_sql`. With `"mock"` (the built-in GnuCOBOL profiles), there is no precompiler and no database: the copy writes its own `SQLCA`, reads `INCLUDE member` as a `COPY`, and a statement reached with no `MOCK SQL` fails the case and ends it (`CBLT-W310`), so each case mocks every SQL statement it goes through, `COMMIT` and `ROLLBACK` included (an empty block is a success). The original program is left out of the build (`CBLT-W309`), so an external suite cannot call it: one that does `CALL 'literal'` on it is left out of the run and counts as an error (`CBLT-W311`); test the program with an in-program suite instead. With `"precompiler"`, the original `EXEC SQL` stays in the branch without a mock, the copy needs the project's precompiler, and `SQLCA` must be declared by the program.
 - The classification of cases is syntactic: a `WORKING-STORAGE` field that the program uses as an output by convention counts as internal.
 - Reserved names that Cobalto adds and that should not be reused: everything that starts with `CBLT-`.

@@ -64,7 +64,7 @@ cobalto list
 
 `list` shows the suites of the project and their test cases as the CLI reads them, without generating or compiling anything; with `--json`, as data (`suites` with `id`, `file`, `line`, `description`, `program` and `cases`, and `errors` with the suite files that have a syntax error). The VS Code extension builds its Test Explorer from it.
 
-`parse` shows what Cobalto's own parser understands of a program (format, divisions, files, items, paragraphs, and the CALL, file, SQL and clock statements with their lines). It is useful to diagnose a `MOCK` that cannot find its paragraph or file.
+`parse` shows what Cobalto's own parser understands of a program (format, divisions, files, items, paragraphs, and the CALL, file, SQL, DL/I and clock statements with their lines). It is useful to diagnose a `MOCK` that cannot find its paragraph or file.
 
 ## Cobalto's own tests
 
@@ -255,7 +255,7 @@ When you are done, delete `tests/FIRST.cblt` so that the example project goes ba
 
 In in-program mode the CLI generates `build/<suite>.cbl` as a **copy of the program under test** with the tests injected at the start of the `PROCEDURE DIVISION`: the `TESTCASE`s `PERFORM` any paragraph and read or set any field of the `WORKING-STORAGE`; when the cases end, the copy does `EXIT PROGRAM` without executing the original flow. The original program is still compiled separately (the copy is renamed to the id of the suite), so external and in-program suites on the same program live side by side. The `COPY` statements are expanded in the copy (they are searched for in the folder of the source, in `lib` and in the `copybooks` folders of `cblt.json`), and compile errors are reported on the line of the `.cblt` or of the original program that caused them.
 
-Within either mode, Cobalto tells apart two **kinds of test case** and marks them in the console and in the JUnit: an **interface** case, if it only touches what goes into the program and what comes out (`LINKAGE` parameters, file records, `CALL`, SQL, clock, `STOP`, `RETURN-CODE` and the suite's own fields), and an **internal** case, if it executes a paragraph that is not the entry, mocks or counts a paragraph, or uses a field of the program's `WORKING-STORAGE` outside a `MOCK`. Interface cases stay just as valid when the program is rewritten inside or when the target of a migration is another language; internal cases pinpoint a defect and support a refactoring for as long as the COBOL stays alive. An external suite is all interface cases; in an in-program suite both kinds live together, and `RUN` (see below) makes it possible to write interface cases on a batch without parameters. `BEFORE-EACH` and `AFTER-EACH` do not count for the classification, and neither does the condition of a `MOCK CALL ... WHEN` or a `VERIFY CALL ... WHEN`, which reads what the program passes to the `CALL`. The classification is syntactic: a `WORKING-STORAGE` field that the program uses as an output by convention counts as internal.
+Within either mode, Cobalto tells apart two **kinds of test case** and marks them in the console and in the JUnit: an **interface** case, if it only touches what goes into the program and what comes out (`LINKAGE` parameters, file records, `CALL`, SQL, DL/I, clock, `STOP`, `RETURN-CODE` and the suite's own fields), and an **internal** case, if it executes a paragraph that is not the entry, mocks or counts a paragraph, or uses a field of the program's `WORKING-STORAGE` outside a `MOCK`. Interface cases stay just as valid when the program is rewritten inside or when the target of a migration is another language; internal cases pinpoint a defect and support a refactoring for as long as the COBOL stays alive. An external suite is all interface cases; in an in-program suite both kinds live together, and `RUN` (see below) makes it possible to write interface cases on a batch without parameters. `BEFORE-EACH` and `AFTER-EACH` do not count for the classification, and neither does the condition of a `MOCK CALL ... WHEN` or a `VERIFY CALL ... WHEN`, which reads what the program passes to the `CALL`. The classification is syntactic: a `WORKING-STORAGE` field that the program uses as an output by convention counts as internal.
 
 ## Writing a suite (DSL)
 
@@ -368,9 +368,10 @@ Complete example in `tests/INVOICE.cblt` (on `src/INVOICE.cbl`) and `tests/LEGAC
 | `MOCK CALL 'PROG' WHEN condition` … `END-MOCK` | One variant of the mock of that `CALL`, for the calls in which the condition holds when the `CALL` is reached: for a dispatcher, one per activity. A `MOCK CALL` of the same program without `WHEN` answers the calls that no `WHEN` matches; without one, such a call fails the test case (`CBLT-W314`). See the rules below |
 | `MOCK FILE file` … `END-MOCK` | Replaces `OPEN`, `CLOSE`, `READ`, `WRITE`, `REWRITE`, `DELETE` and `START` on that file. Inside go the blocks `ON READ`, `ON READ AT END`, `ON WRITE`, `ON REWRITE`, `ON DELETE`, `ON START`, `ON OPEN`, `ON CLOSE` with COBOL; without blocks, everything is a no-op with `FILE STATUS` "00" and `READ` returns end of file. A `SORT` or `MERGE` opens the files of its `USING` and `GIVING` phrases itself, so the mock does not reach those reads and writes (`CBLT-W312`); a file with none of the statements above gives `CBLT-W304` |
 | `MOCK SQL ['text']` … `END-MOCK` | Replaces the `EXEC SQL ... END-EXEC` statements (all of them, or the ones that contain the text, ignoring spaces); the block sets the host variables and `SQLCODE`. When several `MOCK SQL` of a case cover a statement, the one with the longest text applies. Declarations (`INCLUDE`, `DECLARE`, `BEGIN`/`END DECLARE SECTION`, `WHENEVER`) are neither mocked nor counted. Without a precompiler, see [Embedded SQL without a precompiler](#embedded-sql-without-a-precompiler) |
+| `MOCK DLI ['function [segment] [options]']` … `END-MOCK` | Replaces the `EXEC DLI ... END-EXEC` commands (all of them, those of a function such as `'GNP'`, those of a function on a segment such as `'GNP ORDITEM'`, or of those only the ones with some options, such as `'GU ORDROOT WHERE(ORDKEY = WS-KEY)'`); the block sets the `INTO` areas and `DIBSTAT`. When several `MOCK DLI` of a case cover a command, one that names the segment goes before one that does not, and then the longest text applies. Without a translator, see [EXEC DLI without a translator](#exec-dli-without-a-translator) |
 | `MOCK CLOCK` … `END-MOCK` | Lines `DATE 'yymmdd'`, `DATE YYYYMMDD '...'`, `DAY 'yyddd'`, `DAY YYYYDDD '...'`, `DAY-OF-WEEK 'd'`, `TIME 'hhmmsscc'`; replaces the `ACCEPT ... FROM DATE/DAY/TIME` statements of that kind |
 | `VERIFY PARAGRAPH name HAPPENED n TIMES` | Counts the entries to the paragraph in the test case (by `PERFORM`, `GO TO` or fall-through) |
-| `VERIFY CALL 'PROG' ...` / `VERIFY READ\|WRITE\|REWRITE\|DELETE\|START\|OPEN\|CLOSE file ...` / `VERIFY SQL ...` / `VERIFY CLOCK ...` | The same for CALL, file operations, SQL and clock |
+| `VERIFY CALL 'PROG' ...` / `VERIFY READ\|WRITE\|REWRITE\|DELETE\|START\|OPEN\|CLOSE file ...` / `VERIFY SQL ...` / `VERIFY DLI ['function [segment] [options]'] ...` / `VERIFY CLOCK ...` | The same for CALL, file operations, SQL, DL/I and clock |
 | `VERIFY CALL 'PROG' WHEN condition ...` | Counts the calls in which the condition holds when the `CALL` is reached, before any mock answers, whether the `CALL` is mocked or not |
 | Count forms | `HAPPENED ONCE`, `HAPPENED n TIMES`, `NEVER HAPPENED`, `HAPPENED AT LEAST n TIMES`, `HAPPENED NO MORE THAN n TIMES`; `n` is at most 999999998 (a larger count is error `CBLT-E200`) |
 | `RUN` / `RUN USING a b c` | Executes the original flow as a `CALL` of the program does: from its entry (the first statement of the `PROCEDURE DIVISION`) until the program stops or reaches its last statement, through every paragraph or section the flow falls into. With `USING`, it sets by position the items of `PROCEDURE DIVISION USING` (which in the copy live in `WORKING-STORAGE`) and on return copies back the ones that are fields, like a `CALL ... BY REFERENCE`; a literal or a figurative constant only goes in |
@@ -410,7 +411,7 @@ Known limitations of in-program mode:
 - `STOP RUN` closes the files of a real run, and the copy does not. A file that is not mocked and that the program had open when it stopped stays open, and the next test case that opens it ends the suite with an error (with GnuCOBOL 3.2, `file already open (status = 41)`). Mock the file, which is the usual thing in a case with `RUN`, or close it in the test case after `RUN` (`CLOSE IN-FILE`). Verified with GnuCOBOL 3.2 on macOS. Closing those files in the copy is [#78](https://github.com/abstracta/cobalto/issues/78).
 - `RUN` follows the flow from the entry to the end of the program: a flow that falls from one paragraph or section into the next without `PERFORM` goes on, and a program that reaches its last statement with no stop ends the `RUN` there, as it returns to its caller when it is called. With Cobalto 0.8.0 `RUN` executed the first paragraph or section only and ended where that one ends, with no message, so a test case could pass or fail on the first part of a program; a suite that relied on that cut now sees the rest of the flow run. To execute one paragraph, `PERFORM` it. Verified with GnuCOBOL 3.2.0 on macOS.
 - Inside a `MOCK CALL`, `CBLT-CALL-COUNT` is 1 on the first call of the case to that program, 2 on the second, and so on. Inside a `MOCK CALL ... WHEN` it counts only the calls that variant answered, so a dispatcher's read activity can return one record per call.
-- With a profile that has a precompiler (`"exec_sql": "precompiler"`), `MOCK SQL` leaves the original `EXEC SQL` in the "no mock" branch, so the copy still goes through the site's precompiler, and `SQLCA` has to be declared by the program. That mode is not verified with any real precompiler (GnuCOBOL does not ship one). Without a precompiler, see [Embedded SQL without a precompiler](#embedded-sql-without-a-precompiler).
+- With a profile that has a precompiler (`"exec_sql": "precompiler"`), `MOCK SQL` leaves the original `EXEC SQL` in the "no mock" branch, so the copy still goes through the site's precompiler, and `SQLCA` has to be declared by the program. That mode is not verified with any real precompiler (GnuCOBOL does not ship one). Without a precompiler, see [Embedded SQL without a precompiler](#embedded-sql-without-a-precompiler). `MOCK DLI` does the same with `"exec_dli": "translator"` and the site's translator: see [EXEC DLI without a translator](#exec-dli-without-a-translator).
 - `ACCEPT`/`DISPLAY` are treated as verbs without `ON EXCEPTION` (COBOL 85): in `CALL ... ON EXCEPTION DISPLAY x NOT ON EXCEPTION ...` the `NOT` is assigned to the `CALL`.
 - Nested programs or several programs per file are not accepted in in-program mode (`CBLT-E406`).
 - A program with a `LINKAGE` item of `ANY LENGTH` or `ANY NUMERIC` (GnuCOBOL) is not accepted in in-program mode (`CBLT-E406`, which names the item and its line). Such an item takes its size from the argument of each `CALL` that reaches the program, and the in-program copy is not called with the arguments of a test case: no copy would give `LENGTH OF` the value the program gets. An external suite calls the original, with coverage too, and there the size is the one of each argument. Verified with GnuCOBOL 3.2.0 on macOS.
@@ -483,6 +484,97 @@ A program that debits an account and commits or rolls back, tested with no preco
            VERIFY SQL 'COMMIT' NEVER HAPPENED
 ```
 
+### EXEC DLI without a translator
+
+A program with `EXEC DLI` (the command form of the DL/I calls of IMS) needs a translator before a COBOL compiler accepts it, and GnuCOBOL does not ship one. The profile field `exec_dli` says whether the build has one, as `exec_sql` does for SQL. It covers `EXEC DLI` only: a program that calls `CBLTDLI` is tested with `MOCK CALL 'CBLTDLI'`, and `EXEC CICS` is not supported.
+
+- `"translator"` (the default when the field is absent): the in-program copy keeps every `EXEC DLI`, the mocked ones in the "no mock" branch, and the build has to run the translator, which also declares the DIB.
+- `"mock"`: there is no translator and no database. The built-in GnuCOBOL profiles and `remote-sim` set it.
+
+Any other value stops the run with `CBLT-E107`. With `"mock"`, the in-program copy contains no `EXEC DLI` at all:
+
+- The copy declares the DL/I Interface Block (`DIBVER`, `DIBSTAT`, `DIBSEGM`, `DIBSEGLV`, `DIBKFBL`, `DIBDBDNM`, `DIBDBORG`), with the names and pictures of IBM's *EXEC DLI Commands for CICS and IMS* (SC18-7811-04), chapter 2.
+- The commands are `GU`, `GN`, `GNP`, `GHU`, `GHN`, `GHNP`, `ISRT`, `REPL`, `DLET`, `CHKP`, `SYMCHKP` and `XRST`; the program can also write their long names, such as `GET NEXT IN PARENT`. The options are `USING PCB`, `SEGMENT`, `INTO`, `FROM`, `SEGLENGTH`, `WHERE`, `FIELDLENGTH`, `KEYS`, `KEYLENGTH`, `KEYFEEDBACK`, `FEEDBACKLEN`, `VARIABLE`, `FIRST`, `LAST`, `CURRENT`, `SETPARENT`, `LOCKED` and `LOCKCLASS`; `ID` for `CHKP`; `ID` and `AREA1` to `AREA7` with `LENGTH1` to `LENGTH7` for `SYMCHKP`; and those and `MAXLENGTH` for `XRST`. Any other command or option stops the build with `CBLT-E406`, which names it and its line, and so does an `EXEC DLI` in the `DECLARATIVES`.
+- The text of `MOCK DLI` and `VERIFY DLI` is a function, then a segment, then options. The segment and the options can be left out, and so can the whole text:
+
+  | Text | Commands it covers |
+  |---|---|
+  | none | all |
+  | `'GN'` | every `GN`, with or without a segment, and no `GNP`: the function and the segment are compared as whole words, not as a part of the text as in `MOCK SQL` |
+  | `'GN ORDROOT'` | the `GN` of that segment. With several `SEGMENT` options, the last one counts, the segment a path command ends at |
+  | `'GU ORDROOT WHERE(ORDKEY = WS-KEY)'` | of those, the ones that have the option as the program writes it, in any spacing. The values of the variables are not compared |
+  | `'GN ORDROOT PCB(2) LOCKED'` | the ones that have all the options, in any order |
+  | `'GNP ORDITEM SEGMENT(ORDROOT)'` | the ones with that parent |
+
+  The function is the short name, also for a program that writes the long one. A segment whose name is in a variable, `SEGMENT((WS-NAME))`, is named with that option and not as the second word. Options that hold a literal need the other quotes around the text: `MOCK DLI "CHKP ID('PURGE001')"`. A text that cannot name a command is `CBLT-E200`, and one that covers no command of the program is the warning `CBLT-W304`.
+- When several `MOCK DLI` of a case cover a command, one that names the segment goes before one that does not, and then the longest text applies. The ones of `BEFORE-EACH` take part too, so a test case that replaces one of them has to give the same text: `MOCK DLI 'ISRT ORDITEM'` in the test case does not apply while `BEFORE-EACH` has `MOCK DLI 'ISRT ORDITEM SEGMENT(ORDROOT)'`.
+- The mock starts from the DIB of a successful command: `DIBSTAT` blank; `DIBSEGM` with the segment of the command for the Get commands and `ISRT`, and blank for the others; `DIBSEGLV` blank, because the level is in the DBD, which Cobalto does not read; and `DIBKFBL` zero. An empty block is a success. The block sets the `INTO` areas and, for any other outcome, `DIBSTAT`; it can set the other fields too.
+- `XRST` starts with `DIBSEGM` blank, which is a normal start. To test a restart, the block moves the checkpoint ID to `DIBSEGM` and fills the areas that the command restores:
+
+  ```cobol
+           MOCK DLI 'XRST'
+               MOVE "ORD00003" TO DIBSEGM
+               MOVE 3 TO WS-NEXT-ORDER
+           END-MOCK
+  ```
+- A command that the test case reaches with no `MOCK DLI` that covers it fails the case, which ends there ("DL/I without a MOCK at FILE:LINE"), with the warning `CBLT-W316`.
+- A mock that leaves a `DIBSTAT` which does not return to the program after that command fails the case, which ends there ("DL/I status ends the program at FILE:LINE"), with the warning `CBLT-W317`, which names the command and the code. The same chapter of the manual, "Status Codes", lists the codes that come back for each command and says that any other ends the program, so a test case that went on would pass on something that cannot happen:
+
+| `DIBSTAT` | Commands it returns from |
+|---|---|
+| blank | all |
+| `BA`, `FW` | `GU`, `GN`, `GNP`, `GHU`, `GHN`, `GHNP`, `ISRT`, `REPL`, `DLET` |
+| `BC` | `ISRT`, `REPL`, `DLET` |
+| `FH` | all but `XRST` |
+| `GA`, `GK` | `GN`, `GNP`, `GHN`, `GHNP`, with no `SEGMENT` |
+| `GB` | `GN`, `GHN` |
+| `GD`, `II` | `ISRT` |
+| `GE` | `GU`, `GN`, `GNP`, `GHU`, `GHN`, `GHNP`, `ISRT` |
+| `GG` | `GU`, `GN`, `GNP`, `GHU`, `GHN`, `GHNP` |
+| `NI` | `ISRT`, `REPL` |
+
+For `XRST` only blanks come back (chapter 4, "XRST Command").
+
+What a mock does not check: whether the options of the command are right, such as its lengths, a `WHERE` on a field that the DBD does not have, or a `SYMCHKP` in a program with no `XRST`; and the values of the variables that they name. A program that reads the PCB mask of the `LINKAGE SECTION` sees the storage of the copy, which only the suite fills.
+
+As with SQL, a source of `sources` that contains `EXEC DLI` is left out of the build with `CBLT-W309`, and an external suite that calls it by a literal name is left out of the run with `CBLT-W311`. An `EXEC DLI` in the suite itself is `CBLT-E200` with `"mock"`.
+
+A batch step that deletes the cancelled items of every order and takes a checkpoint, tested with no database (shortened from [`tests/fixtures/dli/`](../tests/fixtures/dli/)):
+
+```cobol
+       TESTSUITE TSTPURGE 'purge of cancelled order items'
+       PROGRAM ORDPURGE
+
+       WORKING-STORAGE SECTION.
+       01  T-ORDERS                  PIC 9 VALUE 0.
+       01  T-ITEMS                   PIC 9 VALUE 0.
+
+       TESTCASE 'only the cancelled item is deleted'
+           MOCK DLI 'GN ORDROOT'
+               ADD 1 TO T-ORDERS
+               IF T-ORDERS > 1
+                   MOVE "GB" TO DIBSTAT
+               END-IF
+           END-MOCK
+           MOCK DLI 'GNP ORDITEM'
+               ADD 1 TO T-ITEMS
+               EVALUATE T-ITEMS
+                   WHEN 1 MOVE "001C" TO ORDER-ITEM
+                   WHEN 2 MOVE "002A" TO ORDER-ITEM
+                   WHEN OTHER MOVE "GE" TO DIBSTAT
+               END-EVALUATE
+           END-MOCK
+           MOCK DLI 'DLET ORDITEM'
+           END-MOCK
+           MOCK DLI 'CHKP'
+           END-MOCK
+           RUN USING SPACES SPACES
+           EXPECT WS-DELETED TO BE NUMERIC 1
+           VERIFY DLI 'DLET ORDITEM' HAPPENED ONCE
+```
+
+Verified with GnuCOBOL 3.2.0 on macOS and 3.1.2 on Ubuntu 24.04. `"translator"` is not verified with IBM's translator.
+
 ## Writing a test without the DSL
 
 A COBOL program whose `PROGRAM-ID` starts with `TST`, receives `CBLT-CTX` through `USING` and calls the library: see `tests/TSTCATEG.cbl`. Useful when the site's compiler has particular rules and full control is wanted.
@@ -537,7 +629,7 @@ On z/OS, alphanumeric comparisons follow the EBCDIC order: lowercase letters bef
 - It needs GnuCOBOL 3.2 or later. GnuCOBOL 3.1.2 has no `-fdefault-colseq`, so the build fails; what it prints then is not verified.
 - Verified with GnuCOBOL 3.2.0 on macOS and its default EBCDIC table: the order of lowercase letters, uppercase letters and digits, and the sign. Where special characters and letters outside ASCII sort may differ from the code page of a given site (037, 1140 and others): not verified. The examples give the same outcome as with `gnucobol-ibm`.
 
-Fields of a local profile: `compile`, `pre`, `run`, `post` (commands with `{lib} {build} {exe} {driver} {tests} {sources}`, plus `{incl}` with one `-I` per `copybooks` folder, and `{lib_rel}`, `{tests_rel}`, `{sources_rel}` and `{incl_rel}`, the same paths relative to the build folder, for a profile that compiles from inside it), `results_org` (`LINE SEQUENTIAL` or `SEQUENTIAL`), `results_format` (`lines` or `fixed200`), `results_path`, `error_regex`, `coverage_glob` (gcov report), `coverage` (`true` to turn on portable coverage without passing `--coverage`). The field `exec_sql` (`precompiler` or `mock`) applies to local and remote profiles alike: see [Embedded SQL without a precompiler](#embedded-sql-without-a-precompiler).
+Fields of a local profile: `compile`, `pre`, `run`, `post` (commands with `{lib} {build} {exe} {driver} {tests} {sources}`, plus `{incl}` with one `-I` per `copybooks` folder, and `{lib_rel}`, `{tests_rel}`, `{sources_rel}` and `{incl_rel}`, the same paths relative to the build folder, for a profile that compiles from inside it), `results_org` (`LINE SEQUENTIAL` or `SEQUENTIAL`), `results_format` (`lines` or `fixed200`), `results_path`, `error_regex`, `coverage_glob` (gcov report), `coverage` (`true` to turn on portable coverage without passing `--coverage`). The fields `exec_sql` (`precompiler` or `mock`) and `exec_dli` (`translator` or `mock`) apply to local and remote profiles alike: see [Embedded SQL without a precompiler](#embedded-sql-without-a-precompiler) and [EXEC DLI without a translator](#exec-dli-without-a-translator).
 
 A project adds or adjusts profiles in the `profiles` field of its `cblt.json`, stating only what changes. A profile with the name of a built-in one overrides those fields of it; a profile with a new name starts from another one with `extends`, or stands on its own if it states every field:
 
@@ -699,7 +791,7 @@ Fields of `ai`: `backend`, `command` (accepts `{model}`), `model` (empty = the d
 
 Kind of test case requested (`--mode` or `ai.mode`: `auto`, `interface`, `in-program`): with `interface` the prompt asks only for interface cases, and the classification of each round (the same one `cobalto test` shows) gives the model back the cases that touched the internals, with the reason, as an error of the round; the score penalizes them and a round is not perfect while one is left. With `in-program` it asks for single paragraphs; `auto` lets the model choose. Deterministic characterization (`--fill-expected` or `ai.fill_expected`): each equality `EXPECT` that fails (numeric, alphanumeric, `SPACES`/`ZEROS`, `TRUE`/`FALSE`) is changed to expect the value the program produced, with a `REVIEW` comment that keeps the original, and the round is run again without asking the model. It is "the AI proposes inputs, the program decides the expected values": an interface suite that records what the program does today is done in a single round. Recorded result with Claude (`claude -p`) on `INVOICE` and `LOANBTCH` with the hand-written suites present: 10 and 12 test cases, all with `RUN`, none internal, 32/32 and 55/55 statements in the first round; the seeded defect of `LOANBTCH` is flagged by the review comments of the draft.
 
-What the prompt requires from the model: fixed-format COBOL 85 (a line longer than 72 columns is reported and counts as a round that did not compile), one test case per behavior (branches, `AT END`, limits), mocking files, `CALL`, SQL and clock in each case that goes through them, executing the main flow with `RUN` or `RUN USING` (the `STOP RUN`s of the program end the case, not the suite), expected values read from the code (with a `REVIEW` comment when it is not clear), and the suite's own fields with the `T-` prefix.
+What the prompt requires from the model: fixed-format COBOL 85 (a line longer than 72 columns is reported and counts as a round that did not compile), one test case per behavior (branches, `AT END`, limits), mocking files, `CALL`, SQL, DL/I and clock in each case that goes through them, executing the main flow with `RUN` or `RUN USING` (the `STOP RUN`s of the program end the case, not the suite), expected values read from the code (with a `REVIEW` comment when it is not clear), and the suite's own fields with the `T-` prefix.
 
 Recorded result with a real model (Claude through `claude -p`) on the first three example programs, with the hand-written suites already present: `DISCOUNT` 12 test cases and 9/9 statements in two rounds (the first used `NOT TO BE 'text'` on a numeric field, which the DSL does not accept: E201 fixed in round 2); `INVOICE` 12 test cases and 28/32 in the first round (what is missing is `0000-MAIN`, which has `STOP RUN`); `LEGACY` 10 test cases with 5 failures in the first round and 12 test cases with no failures and 21/25 in the second. The suites are in `tests/*.ai.cblt` as reviewed drafts; with them those three programs went from 17 to 53 test cases and their portable coverage from 55/66 to 58/66 statements. Each run took between one and three minutes.
 
@@ -722,7 +814,7 @@ Limitations: the quality of the suites depends on the model and they have to be 
 - With `debug`, `.vscode/launch.json` and, in `build/`, `<suite>.vars.txt`, `<suite>.lines.json` and `<suite>.layout.json`.
 - With `suggest`, the draft `tests/<PROGRAM>.ai.cblt` and in `build/ai/` the prompts, answers and suites of each round.
 
-Messages of the CLI (prefix `CBLT-`): `E100` no suites, `E101` profile does not exist, `E102` host missing, `E103` `cblt.json` missing, `E104`/`E105` remote upload or build, `E106` manifest of `--generate-only` not found (`report`), `E107` invalid value of `exec_sql` in the profile, `E200` DSL syntax, `E201` compile error mapped to its source line, `E202` build failed, `E203` source cannot be converted to 80 columns, `E300` no results file, `E400` program of `PROGRAM` not found, `E401` paragraph does not exist, `E402` `CALL` not found, `E403` file not declared or without that operation, `E404` the program could not be parsed (for example, copybook not found), `E405` paragraph with `NEXT SENTENCE`, `E406` program not fit for in-program mode (for example, a character in column 7 that is not an indicator, in a program the build does not compile), `E407` `MOCK`/`VERIFY` without `PROGRAM`; `E500` suite does not exist in `debug`, `E501` `debug` with a remote profile, `E502` `debug` of a suite left out of the run (`W311`), `E600` `suggest` without an AI backend, `E601` the backend failed, `E602` the answer contains no suite; warnings `W301` suites that never started, `W302` `PROGRAM-ID` of a legacy test repeated in a DSL suite (that file is not compiled), `W303` text in columns 73-80, `W304` `MOCK SQL`/`MOCK CLOCK`/`MOCK FILE` with no statements to mock, `W305` program that could not be instrumented for coverage (the original is compiled), for example because it has a character in column 7 that is not an indicator, `W306` it ran with coverage but no `C` record arrived, `W307` assert records cut when the results file was copied (the description is missing and the values may be incomplete), `W308` a suite ran more asserts than its log keeps (500 entries, asserts plus test cases): the rest are counted with no detail, and if one of them failed the suite is reported as `ERROR` and the run fails, `W309` program with `EXEC SQL` left out of the build because the profile has no precompiler, `W310` SQL statement reached with no `MOCK SQL` (the case failed and ended there), `W311` external suite left out of the run because it calls by a literal name a program left out of the build (`W309`): it counts as an error and the other suites still run, `W312` file of a `MOCK FILE` or a `VERIFY` named in the `USING` or `GIVING` of a `SORT` or `MERGE`, which opens the real file itself, `W313` suite that stopped before its last test case: it counts as an error, `W314` `CALL` that matched none of the `MOCK CALL ... WHEN` of its test case, with no `MOCK CALL` of that program without `WHEN` (the case failed and ended there), `W315` `CALL STATIC` to a routine that no source in the build defines: the link will fail unless the compile command of the profile adds the routine, `W601` no round of `suggest` compiled, `W602` the best round has failures.
+Messages of the CLI (prefix `CBLT-`): `E100` no suites, `E101` profile does not exist, `E102` host missing, `E103` `cblt.json` missing, `E104`/`E105` remote upload or build, `E106` manifest of `--generate-only` not found (`report`), `E107` invalid value of `exec_sql` or `exec_dli` in the profile, `E200` DSL syntax, `E201` compile error mapped to its source line, `E202` build failed, `E203` source cannot be converted to 80 columns, `E300` no results file, `E400` program of `PROGRAM` not found, `E401` paragraph does not exist, `E402` `CALL` not found, `E403` file not declared or without that operation, `E404` the program could not be parsed (for example, copybook not found), `E405` paragraph with `NEXT SENTENCE`, `E406` program not fit for in-program mode (for example, a character in column 7 that is not an indicator, in a program the build does not compile), `E407` `MOCK`/`VERIFY` without `PROGRAM`; `E500` suite does not exist in `debug`, `E501` `debug` with a remote profile, `E502` `debug` of a suite left out of the run (`W311`), `E600` `suggest` without an AI backend, `E601` the backend failed, `E602` the answer contains no suite; warnings `W301` suites that never started, `W302` `PROGRAM-ID` of a legacy test repeated in a DSL suite (that file is not compiled), `W303` text in columns 73-80, `W304` `MOCK SQL`/`MOCK DLI`/`MOCK CLOCK`/`MOCK FILE` with no statements to mock, `W305` program that could not be instrumented for coverage (the original is compiled), for example because it has a character in column 7 that is not an indicator, `W306` it ran with coverage but no `C` record arrived, `W307` assert records cut when the results file was copied (the description is missing and the values may be incomplete), `W308` a suite ran more asserts than its log keeps (500 entries, asserts plus test cases): the rest are counted with no detail, and if one of them failed the suite is reported as `ERROR` and the run fails, `W309` program with `EXEC SQL` or `EXEC DLI` left out of the build because the profile has no precompiler or translator, `W310` SQL statement reached with no `MOCK SQL` (the case failed and ended there), `W311` external suite left out of the run because it calls by a literal name a program left out of the build (`W309`): it counts as an error and the other suites still run, `W312` file of a `MOCK FILE` or a `VERIFY` named in the `USING` or `GIVING` of a `SORT` or `MERGE`, which opens the real file itself, `W313` suite that stopped before its last test case: it counts as an error, `W314` `CALL` that matched none of the `MOCK CALL ... WHEN` of its test case, with no `MOCK CALL` of that program without `WHEN` (the case failed and ended there), `W315` `CALL STATIC` to a routine that no source in the build defines: the link will fail unless the compile command of the profile adds the routine, `W316` DL/I command reached with no `MOCK DLI` (the case failed and ended there), `W317` `MOCK DLI` that left a `DIBSTAT` which ends a program instead of returning to it (the case failed and ended there), `W601` no round of `suggest` compiled, `W602` the best round has failures.
 
 ## Source layout
 
