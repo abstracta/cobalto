@@ -507,8 +507,11 @@ Any other value stops the run with `CBLT-E107`. With `"mock"`, the in-program co
   | `'GNP ORDITEM SEGMENT(ORDROOT)'` | the ones with that parent |
 
   The function is the short name, also for a program that writes the long one. A segment whose name is in a variable, `SEGMENT((WS-NAME))`, is named with that option and not as the second word. Options that hold a literal need the other quotes around the text: `MOCK DLI "CHKP ID('PURGE001')"`. A text that cannot name a command is `CBLT-E200`, and one that covers no command of the program is the warning `CBLT-W304`.
-- When several `MOCK DLI` of a case cover a command, one that names the segment goes before one that does not, and then the longest text applies. The ones of `BEFORE-EACH` take part too, so a test case that replaces one of them has to give the same text: `MOCK DLI 'ISRT ORDITEM'` in the test case does not apply while `BEFORE-EACH` has `MOCK DLI 'ISRT ORDITEM SEGMENT(ORDROOT)'`.
+- When several `MOCK DLI` of a case cover a command, one that names the segment goes before one that does not, and then the longest text applies. The ones of `BEFORE-EACH` take part too, so a test case that replaces one of them has to give the same text, with the options in any order: `MOCK DLI 'ISRT ORDITEM'` in the test case does not apply while `BEFORE-EACH` has `MOCK DLI 'ISRT ORDITEM SEGMENT(ORDROOT)'`.
 - The mock starts from the DIB of a successful command: `DIBSTAT` blank; `DIBSEGM` with the segment of the command for the Get commands and `ISRT`, and blank for the others; `DIBSEGLV` blank, because the level is in the DBD, which Cobalto does not read; and `DIBKFBL` zero. An empty block is a success. The block sets the `INTO` areas and, for any other outcome, `DIBSTAT`; it can set the other fields too.
+- `DIBSEGM` is not always what IMS leaves there. If the program reads it, the block has to set it in these cases:
+  - after a `GE` or a `GB`, it still has the segment the command asked for, while on IMS it has the last segment on the path that satisfied the command, and blanks if there was none;
+  - after a successful Get with no `SEGMENT`, or with the name in a variable, `SEGMENT((WS-NAME))`, it is blank, while on IMS it has the segment that was retrieved.
 - `XRST` starts with `DIBSEGM` blank, which is a normal start. To test a restart, the block moves the checkpoint ID to `DIBSEGM` and fills the areas that the command restores:
 
   ```cobol

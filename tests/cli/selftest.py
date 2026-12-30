@@ -3461,6 +3461,21 @@ def ok_dli_restart(p):
     dli_fixture(p, "ORDCLOSE")
 
 
+@scenario("OK-DLI-ORDER", "a MOCK DLI of the case replaces the one of BEFORE-EACH, whatever the order of their options", rc=0,
+          expect=("PASS  a normal start begins with the first order", "Failures: 0  Skipped: 0  Errors: 0"),
+          absent=("CBLT-E", "CBLT-W304", "CBLT-W316", "CBLT-W317"))
+def ok_dli_order(p):
+    dli_suite(p, "           MOCK DLI 'GU ORDROOT LAST'\n               MOVE 3 TO ORDER-ID",
+              "           MOCK DLI 'GU ORDROOT PCB(2) LAST'\n               MOVE 0 TO ORDER-ID", "ORDCLOSE")
+    path = os.path.join(p.root, "tests", "ORDCLOSE.cblt")
+    with open(path, encoding="utf-8") as fh:
+        suite = fh.read()
+    p.write("tests/ORDCLOSE.cblt", suite.replace(
+        "           MOCK DLI 'XRST'\n",
+        "           MOCK DLI 'GU ORDROOT LAST PCB(2)'\n               MOVE 3 TO ORDER-ID\n           END-MOCK\n"
+        "           MOCK DLI 'XRST'\n"))
+
+
 @scenario("W317-XRST", "a status other than blanks after an XRST fails the case", rc=1,
           expect=("CBLT-W317", "(XRST) left DIBSTAT 'GE'", "ORDCLOSE.cbl:"))
 def w317_xrst(p):

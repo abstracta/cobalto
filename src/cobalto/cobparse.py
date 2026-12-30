@@ -406,7 +406,7 @@ def apply_replacing(lines, reps):
     return out
 
 
-def exec_sql_block(raw, i, fmt, pattern=_EXEC_SQL_BLOCK):
+def exec_sql_block(raw, i, fmt):
     """If the code of line i starts an EXEC SQL ... END-EXEC block, returns
     (index of its last line, the words between EXEC SQL and END-EXEC, the
     text that follows END-EXEC and its period on that line); otherwise
@@ -422,7 +422,7 @@ def exec_sql_block(raw, i, fmt, pattern=_EXEC_SQL_BLOCK):
         k2, c2, _ = classify(raw[j], fmt)
         if k2 in ("code", "cont"):
             parts.append(c2)
-    m = pattern.match(" ".join(parts))
+    m = _EXEC_SQL_BLOCK.match(" ".join(parts))
     if not m:
         return None
     return j, m.group(1).split(), m.group(3).strip()

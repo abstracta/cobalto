@@ -95,6 +95,11 @@ class PatternTest(unittest.TestCase):
         self.assertEqual([p.text() for p in ordered],
                          ["GU ORDROOT PCB ( 2 )", "GU ORDROOT", "GU PCB ( 2 ) WHERE ( ORDKEY = WS-KEY )", "GU", ""])
 
+    def test_the_order_of_the_options_does_not_make_another_mock(self):
+        self.assertEqual(parse_pattern("'GU ORDROOT PCB(2) LAST'"), parse_pattern("'GU ORDROOT LAST USING PCB(2)'"))
+        self.assertEqual(parse_pattern("'GU LAST LAST'"), parse_pattern("'GU LAST'"))
+        self.assertNotEqual(parse_pattern("'GU ORDROOT PCB(2) LAST'"), parse_pattern("'GU ORDROOT PCB(3) LAST'"))
+
     def test_a_text_that_names_no_command_is_refused(self):
         for text, reason in (("GN ORDROOT", "quotes"), ("'READ ORDROOT'", "READ"), ("'GN LONGSEGMT'", "8 characters"),
                              ("'GN ORDROOT ORDITEM'", "ORDITEM"), ("'GN ORDROOT PCB(2'", "options"),

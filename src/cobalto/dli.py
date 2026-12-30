@@ -167,8 +167,8 @@ def pattern_of(text):
     if options is None:
         raise ValueError("what follows the function and the segment has to be options as they stand in the command, "
                          "such as WHERE(ORDKEY = WS-KEY)")
-    pattern = Pattern(function, segment, options)
     unknown = Command(function, segment, options).unknown_option()
     if unknown:
         raise ValueError(f"{unknown} is not an option of {function} that Cobalto knows")
-    return pattern
+    # In one order: two texts that cover the same commands are the same mock
+    return Pattern(function, segment, tuple(sorted(set(options))))
