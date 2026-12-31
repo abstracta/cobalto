@@ -6,10 +6,10 @@ import re
 from . import coverage as covmod
 from . import inprog
 from .cobolgen import open_source
-from .cobparse import Line, classify, detect_format, fixed_columns, has_exec_sql, static_links, tokenize, unknown_indicators
-from .config import EXEC_SQL_MODES, copy_dirs_of
+from .cobparse import Line, classify, detect_format, fixed_columns, has_exec_dli, has_exec_sql, static_links, tokenize, unknown_indicators
+from .config import EXEC_DLI_MODES, EXEC_SQL_MODES, copy_dirs_of
 from .driver import driver_source
-from .dsl import QUOTED, DslError, gen_suite, mentions_return_code, parse_dsl
+from .dsl import COMMENT, QUOTED, DslError, gen_suite, mentions_return_code, parse_dsl
 from .messages import CobaltoError, warn
 from .model import Generated, SuiteRef
 
@@ -119,11 +119,12 @@ def resolve_program(spec, cfg, suite_file):
     raise CobaltoError("E400", name=name, file=suite_file, patterns=cfg["sources"])
 
 
-def gen_inprogram(s, cfg, coverage, gen, exec_sql=EXEC_SQL_MODES[0]):
+def gen_inprogram(s, cfg, coverage, gen, exec_sql=EXEC_SQL_MODES[0], exec_dli=EXEC_DLI_MODES[0]):
     """In-program copy of the program under test with the suite injected.
     Returns (writer, path of the program under test)."""
     prog_path = resolve_program(s.program, cfg, s.file)
-    w, plan = inprog.generate(s, prog_path, copy_dirs_of(cfg), with_coverage=coverage, exec_sql=exec_sql)
+    w, plan = inprog.generate(s, prog_path, copy_dirs_of(cfg), with_coverage=coverage, exec_sql=exec_sql,
+                              exec_dli=exec_dli)
     gen.inprog[s.id] = os.path.basename(prog_path)
     if w.resumable:
         gen.resumable.add(s.id)
@@ -163,20 +164,43 @@ def without_exec_sql(sources):
     out = []
     for src in sources:
         if has_exec_sql(src):
-            warn("W309", program=src)
+            warn("W309", program=src, interface="SQL", tool="precompiler", field="exec_sql")
         else:
             out.append(src)
     return out
 
 
-def built_sources(cfg, exec_sql):
-    """The sources of the project that the build compiles: all of them
-    with a precompiler, and without one ("exec_sql": "mock") those with no
-    EXEC SQL, which are the ones without_exec_sql keeps. It warns about
-    nothing: generate reports each source left out once, with CBLT-W309."""
+def without_exec_dli(sources):
+    """The same for EXEC DLI with no translator."""
+    out = []
+    for src in sources:
+        if has_exec_dli(src):
+            warn("W309", program=src, interface="DLI", tool="translator", field="exec_dli")
+        else:
+            out.append(src)
+    return out
+
+
+def refuse_exec_dli(suite_file):
+    """With no translator a test case cannot run a DL/I command of its own:
+    the build would stop at it with the words of the compiler."""
+    with open(suite_file, encoding="utf-8", errors="replace") as fh:
+        for n, line in enumerate(fh, 1):
+            if not COMMENT.match(line) and re.match(r"^\s*EXEC\s+DLI(?![A-Z0-9-])", line, re.I):
+                raise DslError(n, "EXEC DLI in a suite needs a translator and a database, and the profile has "
+                                  "none (\"exec_dli\": \"mock\"); use MOCK DLI", file=suite_file)
+
+
+def built_sources(cfg, exec_sql, exec_dli=EXEC_DLI_MODES[0]):
+    """The sources of the project that the build compiles: without a
+    precompiler ("exec_sql": "mock") not those with EXEC SQL, and without a
+    translator ("exec_dli": "mock") not those with EXEC DLI. It warns about
+    nothing: generate reports each source left out once."""
     sources = expand(cfg["sources"])
     if exec_sql == "mock":
         sources = [src for src in sources if not has_exec_sql(src)]
+    if exec_dli == "mock":
+        sources = [src for src in sources if not has_exec_dli(src)]
     return sources
 
 
@@ -314,6 +338,7 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
     build = cfg["build"]
     os.makedirs(build, exist_ok=True)
     exec_sql = prof.get("exec_sql", EXEC_SQL_MODES[0])
+    exec_dli = prof.get("exec_dli", EXEC_DLI_MODES[0])
     gen = Generated()
     sources_rc = None                   # computed for the first external suite
     externals = {}
@@ -324,13 +349,15 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
             continue
         try:
             s = parse_dsl(f)
+            if exec_dli == "mock":
+                refuse_exec_dli(f)
             if s.program:
-                w, prog_path = gen_inprogram(s, cfg, coverage, gen, exec_sql)
+                w, prog_path = gen_inprogram(s, cfg, coverage, gen, exec_sql, exec_dli)
                 if prog_path not in programs:
                     programs.append(prog_path)
             else:
                 if sources_rc is None:
-                    sources_rc = sources_use_return_code(built_sources(cfg, exec_sql))
+                    sources_rc = sources_use_return_code(built_sources(cfg, exec_sql, exec_dli))
                 w = gen_suite(s, keep_rc=sources_rc)
         except DslError as e:
             e.kw["file"] = f
@@ -364,8 +391,10 @@ def generate(cfg, prof, suite_filter=None, coverage=False):
     if not gen.suites:
         raise CobaltoError("E100", patterns=cfg["tests"])
     gen.sources = expand(cfg["sources"])
-    if exec_sql == "mock":
-        kept = without_exec_sql(gen.sources)
+    if exec_sql == "mock" or exec_dli == "mock":
+        kept = without_exec_sql(gen.sources) if exec_sql == "mock" else gen.sources
+        if exec_dli == "mock":
+            kept = without_exec_dli(kept)
         left = [src for src in gen.sources if src not in kept]
         gen.sources = kept
         if left:

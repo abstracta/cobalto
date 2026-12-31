@@ -2023,5 +2023,129 @@ class UnnamedItemTest(TempDirTestCase):
         self.assertEqual(self.suite.cases[0].kind, "internal")
 
 
+class DliCopyTest(TempDirTestCase):
+    """EXEC DLI in the in-program copy, "exec_dli": "mock" and "translator"."""
+
+    DATA = """
+    WORKING-STORAGE SECTION.
+    01  WS-SEG                    PIC X(20).
+"""
+    PROCEDURE = """
+    0000-MAIN.
+        EXEC DLI GU USING PCB(1) SEGMENT(ROOT) INTO(WS-SEG) END-EXEC
+        IF DIBSTAT = SPACES
+            EXEC DLI REPL USING PCB(1) SEGMENT(ROOT) FROM(WS-SEG)
+            END-EXEC
+        END-IF
+        GOBACK.
+"""
+    CASE = """\
+       TESTCASE 'not found'
+           MOCK DLI 'GU ROOT'
+               MOVE "GE" TO DIBSTAT
+           END-MOCK
+           PERFORM 0000-MAIN
+"""
+
+    def copy(self, cases=None, procedure=None, exec_dli="mock"):
+        prog = self.write("src/P.cbl", fixed(support.program_text(
+            procedure or self.PROCEDURE, data=self.DATA, program_id="P")))
+        suite = self.write("tests/P.cblt", "       TESTSUITE TSTP 'x'\n       PROGRAM P\n\n" + (cases or self.CASE))
+        w, _ = inprog.generate(parse_dsl(suite), prog, [], exec_dli=exec_dli)
+        return [ln for ln in w.lines if len(ln) < 7 or ln[6] != "*"]
+
+    def test_no_exec_dli_is_left_in_the_copy(self):
+        self.assertFalse([ln for ln in self.copy() if re.search(r"EXEC\s+DLI", ln)])
+
+    def test_the_dib_is_supplied_by_cobalto(self):
+        text = "\n".join(self.copy())
+        for name in ("DIBSTAT", "DIBSEGM", "DIBSEGLV", "DIBKFBL", "DIBDBDNM"):
+            self.assertRegex(text, rf"05\s+{name}\s+PIC")
+
+    def test_the_most_specific_mock_applies(self):
+        cases = """\
+       TESTCASE 'two mocks'
+           MOCK DLI
+               MOVE "BA" TO DIBSTAT
+           END-MOCK
+           MOCK DLI 'GU ROOT'
+               MOVE "GE" TO DIBSTAT
+           END-MOCK
+           PERFORM 0000-MAIN
+"""
+        text = "\n".join(self.copy(cases))
+        self.assertLess(text.index('MOVE "GE" TO DIBSTAT'), text.index('MOVE "BA" TO DIBSTAT'))
+
+    def test_a_mock_with_the_segment_goes_before_a_longer_one_without_it(self):
+        cases = """\
+       TESTCASE 'two mocks'
+           MOCK DLI 'GU PCB(1) INTO(WS-SEG)'
+               MOVE "BA" TO DIBSTAT
+           END-MOCK
+           MOCK DLI 'GU ROOT'
+               MOVE "GE" TO DIBSTAT
+           END-MOCK
+           PERFORM 0000-MAIN
+"""
+        text = "\n".join(self.copy(cases))
+        self.assertLess(text.index('MOVE "GE" TO DIBSTAT'), text.index('MOVE "BA" TO DIBSTAT'))
+
+    def test_a_mock_starts_from_the_dib_of_a_successful_command(self):
+        lines = [" ".join(ln.split()) for ln in self.copy()]
+        i = lines.index("MOVE SPACES TO DIBSTAT DIBSEGLV")
+        self.assertEqual(lines[i + 1:i + 4],
+                         ['MOVE "ROOT" TO DIBSEGM', "MOVE ZERO TO DIBKFBL", 'MOVE "GE" TO DIBSTAT'])
+
+    def test_dibsegm_is_blank_at_an_xrst(self):
+        procedure = "\n    0000-MAIN.\n        EXEC DLI XRST AREA1(WS-SEG) LENGTH1(20) END-EXEC\n        GOBACK.\n"
+        cases = "       TESTCASE 'x'\n           MOCK DLI 'XRST'\n           END-MOCK\n           PERFORM 0000-MAIN\n"
+        lines = [" ".join(ln.split()) for ln in self.copy(cases, procedure)]
+        self.assertIn("MOVE SPACES TO DIBSEGM", lines)
+
+    def test_a_mock_that_covers_no_command_is_warning_w304_with_its_text(self):
+        cases = self.CASE.replace("'GU ROOT'", "'GU ROOT WHERE(K = V)'")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.copy(cases)
+        self.assertIn("CBLT-W304: there are no EXEC DLI (GU ROOT WHERE ( K = V )) statements in P", err.getvalue())
+
+    def test_an_option_outside_the_first_version_stops_the_build(self):
+        for option in ("OFFSET(X)", "MOVENEXT(X)", "SEGMNT(ROOT)"):
+            procedure = (f"\n    0000-MAIN.\n        EXEC DLI GN USING PCB(1) SEGMENT(ROOT) {option}\n"
+                         f"            INTO(WS-SEG) END-EXEC\n        GOBACK.\n")
+            with self.assertRaises(inprog.InProgramError) as ctx:
+                self.copy(procedure=procedure)
+            self.assertIn(option.split("(")[0], str(ctx.exception))
+
+    def test_with_a_translator_the_statement_stays_and_no_dib_is_written(self):
+        text = "\n".join(self.copy(exec_dli="translator"))
+        self.assertIn("EXEC DLI GU", text)
+        self.assertNotRegex(text, r"05\s+DIBSTAT")
+
+    def test_a_command_in_the_declaratives_stops_the_build(self):
+        procedure = """
+    DECLARATIVES.
+    ERR-HANDLER SECTION.
+        USE AFTER STANDARD ERROR PROCEDURE ON INPUT.
+    ERR-PARA.
+        EXEC DLI CHKP ID('ERR00001') END-EXEC.
+    END DECLARATIVES.
+    MAIN-LOGIC SECTION.
+    0000-MAIN.
+        GOBACK.
+"""
+        cases = "       TESTCASE 'main'\n           PERFORM 0000-MAIN\n"
+        with self.assertRaises(inprog.InProgramError) as ctx:
+            self.copy(cases, procedure)
+        self.assertEqual(ctx.exception.code, "E406")
+        self.assertIn("EXEC DLI inside DECLARATIVES (P.cbl:", ctx.exception.kw["detail"])
+
+    def test_a_command_the_mock_mode_does_not_know_stops_the_build(self):
+        procedure = "\n    0000-MAIN.\n        EXEC DLI STAT USING PCB(1) INTO(WS-SEG) END-EXEC\n        GOBACK.\n"
+        with self.assertRaises(inprog.InProgramError) as ctx:
+            self.copy(procedure=procedure)
+        self.assertIn("STAT", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

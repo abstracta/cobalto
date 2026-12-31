@@ -118,12 +118,16 @@ field of its WORKING-STORAGE, and the LINKAGE items become WORKING-STORAGE items
       ON WRITE ...                      to check it. With no blocks: all no-ops.
   END-MOCK
   MOCK SQL ['text'] ... END-MOCK        replaces EXEC SQL (sets host variables and SQLCODE)
+  MOCK DLI ['function [segment] [options]'] ... END-MOCK  replaces EXEC DLI, such as
+                                        'GNP ORDITEM' or 'GU ORDROOT WHERE(ORDKEY = WS-KEY)'
+                                        (sets the INTO areas and DIBSTAT)
   MOCK CLOCK ... END-MOCK               lines DATE 'yymmdd' / DATE YYYYMMDD '...' /
                                         DAY 'yyddd' / TIME 'hhmmsscc' for ACCEPT FROM
   VERIFY PARAGRAPH name HAPPENED n TIMES     (ONCE, NEVER HAPPENED, AT LEAST n TIMES,
   VERIFY CALL 'PROG' HAPPENED ONCE            NO MORE THAN n TIMES); also VERIFY
   VERIFY READ file HAPPENED n TIMES           WRITE|REWRITE|DELETE|START|OPEN|CLOSE,
-                                              VERIFY SQL, VERIFY CLOCK, VERIFY STOP
+                                              VERIFY SQL, VERIFY DLI, VERIFY CLOCK,
+                                              VERIFY STOP
   VERIFY CALL 'PROG' WHEN cond NEVER HAPPENED counts the CALLs where cond holds
   RUN                                   executes the whole original flow from its
   RUN USING arg1 arg2 ...               entry point; with USING it sets the parameters of
@@ -140,7 +144,7 @@ A MOCK applies only to the TESTCASE that declares it (or to all of them if it is
 
 TWO KINDS OF CASE (Cobalto classifies them and shows them in the report):
 - interface: enters through CALL (external) or through RUN / RUN USING (in-program), \
-simulates everything external (files, CALL, SQL, clock) and checks ONLY what comes out: \
+simulates everything external (files, CALL, SQL, DL/I, clock) and checks ONLY what comes out: \
 LINKAGE parameters, records captured in ON WRITE, VERIFY CALL/READ/WRITE/STOP, \
 EXPECT inside a MOCK CALL on the parameters received, and the suite's own \
 fields (T-*). It does not PERFORM internal paragraphs and does not touch the program's \
@@ -159,7 +163,7 @@ INVALID KEY, each category of data, limits (zero, maximum, empty).
 - Expected values come from reading the code, not from guessing. If a rule \
 is not clear, write the EXPECT anyway with the value the code produces and \
 put a REVIEW comment above it.
-- File operations, CALLs to other programs, EXEC SQL statements and \
+- File operations, CALLs to other programs, EXEC SQL statements, EXEC DLI commands and \
 ACCEPT FROM DATE/TIME are mocked in every case that goes through them.
 - T- prefix for the suite's own fields, so they do not clash with the program's. \
 Do not redeclare fields the program already has. Do not use CBLT-* names.
@@ -175,7 +179,7 @@ internal paragraphs, no MOCK PARAGRAPH, no VERIFY PARAGRAPH, and no EXPECT or MO
 fields of the program's WORKING-STORAGE outside a MOCK (the LINKAGE \
 parameters and the file records may be used). To prepare the \
 input use the parameters, the records of the MOCK FILE blocks, MOCK CALL, \
-MOCK SQL and MOCK CLOCK. To check outputs use the parameters, the suite's \
+MOCK SQL, MOCK DLI and MOCK CLOCK. To check outputs use the parameters, the suite's \
 own T-* fields set in ON WRITE or inside a MOCK CALL, VERIFY and \
 CBLT-STOPPED. A case that touches the internals counts as an error of the round.
 """,

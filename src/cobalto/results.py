@@ -10,7 +10,9 @@ import os
 import string
 
 from .messages import MESSAGES, SCHEMA, VERSION
-from .model import CALL_NO_MOCK_EXPECTED, CALL_NO_MOCK_MESSAGE, SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
+from .model import (CALL_NO_MOCK_EXPECTED, CALL_NO_MOCK_MESSAGE, DLI_NO_MOCK_EXPECTED, DLI_NO_MOCK_MESSAGE,
+                    DLI_STATUS_ACTUAL, DLI_STATUS_EXPECTED, DLI_STATUS_MESSAGE, SQL_NO_MOCK_EXPECTED,
+                    SQL_NO_MOCK_MESSAGE)
 
 # The padding a reader trims: ASCII white space only. Python's own strip()
 # would also remove "\x85" and "\xa0", which in a record read one character
@@ -226,6 +228,18 @@ def build_run(gen, parsed, outputs, rc, raw, profile):
                     suite=s["name"], case=c["name"], sql=no_mock["actual"].strip(),
                     where=no_mock["message"].strip()[len(SQL_NO_MOCK_MESSAGE):]
                     if no_mock["message"].startswith(SQL_NO_MOCK_MESSAGE) else "?")})
+            for code, expected, message in (("W316", DLI_NO_MOCK_EXPECTED, DLI_NO_MOCK_MESSAGE),
+                                            ("W317", DLI_STATUS_EXPECTED, DLI_STATUS_MESSAGE)):
+                hit = next((x for x in asserts if x["status"] == "failed" and x["expected"].strip() == expected), None)
+                if hit is not None:
+                    # in a W316 the actual value is the command, and in a W317 also the status it was left with
+                    command, status = hit["actual"], ""
+                    if code == "W317":
+                        command, _, status = command.rpartition(DLI_STATUS_ACTUAL)
+                    no_mock_warnings.append({"code": "CBLT-" + code, "message": MESSAGES[code].format(
+                        suite=s["name"], case=c["name"], command=command.strip(), status=status[:2],
+                        where=hit["message"].strip()[len(message):]
+                        if hit["message"].startswith(message) else "?")})
             no_call = next((x for x in asserts if x["status"] == "failed"
                             and x["expected"].strip() == CALL_NO_MOCK_EXPECTED), None)
             if no_call is not None:

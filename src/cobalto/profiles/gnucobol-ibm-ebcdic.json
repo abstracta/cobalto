@@ -1,6 +1,7 @@
 {
   "description": "GnuCOBOL 3.2 or later with -std=ibm and the EBCDIC collating sequence and sign of z/OS (-fdefault-colseq=EBCDIC -fsign=EBCDIC). The core is compiled apart, in the native order. Verified with GnuCOBOL 3.2.0.",
   "exec_sql": "mock",
+  "exec_dli": "mock",
   "results_org": "LINE SEQUENTIAL",
   "results_format": "lines",
   "results_path": "build/cblt-results.txt",

@@ -1,6 +1,7 @@
 {
   "description": "GnuCOBOL with -std=ibm: IBM Enterprise COBOL dialect (binary-size 2-4-8, binary-truncate no, arithmetic-osvs). Verified.",
   "exec_sql": "mock",
+  "exec_dli": "mock",
   "results_org": "LINE SEQUENTIAL",
   "results_format": "lines",
   "results_path": "build/cblt-results.txt",

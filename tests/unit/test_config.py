@@ -103,6 +103,7 @@ class BuiltinProfilesTest(ConfigTestCase):
         for name in ("microfocus", "vms-vsi-cobol"):
             with self.subTest(profile=name):
                 self.assertNotIn("exec_sql", profiles[name])
+                self.assertNotIn("exec_dli", profiles[name])
 
     def test_template_kept_in_a_file_is_loaded_as_text(self):
         remote = config.builtin_profiles()["remote-sim"]
@@ -208,8 +209,20 @@ class ProfileOfTest(ConfigTestCase):
         with self.assertRaises(CobaltoError) as caught:
             profile_of(cfg, "typo")
         err = caught.exception
-        self.assertEqual((err.code, err.kw["profile"], err.kw["value"], err.kw["valid"]),
-                         ("E107", "typo", "mok", "precompiler, mock"))
+        self.assertEqual((err.code, err.kw["profile"], err.kw["field"], err.kw["value"], err.kw["valid"]),
+                         ("E107", "typo", "exec_sql", "mok", "precompiler, mock"))
+
+    def test_the_gnucobol_profiles_mock_exec_dli(self):
+        cfg = self.project({})
+        self.assertEqual(profile_of(cfg, "gnucobol")[1]["exec_dli"], "mock")
+
+    def test_unknown_exec_dli_is_error_e107(self):
+        cfg = self.project({"profiles": {"typo": {"extends": "gnucobol", "exec_dli": "mok"}}})
+        with self.assertRaises(CobaltoError) as ctx:
+            profile_of(cfg, "typo")
+        err = ctx.exception
+        self.assertEqual((err.code, err.kw["field"], err.kw["value"], err.kw["valid"]),
+                         ("E107", "exec_dli", "mok", "translator, mock"))
 
     def test_unknown_exec_sql_of_a_profile_not_in_use_is_not_an_error(self):
         cfg = self.project({"profiles": {"typo": {"extends": "gnucobol", "exec_sql": "mok"}}})

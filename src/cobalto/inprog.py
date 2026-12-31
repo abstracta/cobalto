@@ -51,10 +51,13 @@ import tempfile
 from . import coverage as covmod
 from .cobolgen import AREA_A, AREA_B, CobolWriter, cut, open_source, width
 from .cobparse import Program, ParseError, VERBS, sql_is_declaration, sql_verb
+from .dli import DIB_FIELDS, FUNCTIONS, NAMES_SEGMENT, parse_command, parse_pattern, pattern_of
 from .dsl import (COUNTER_DIGITS, RC_SAVE, DslError, condition_tokens, gen_expect, lib_call, mock_has_stop,
                   mock_stop_line, suite_uses_return_code)
 from .messages import CobaltoError, warn
-from .model import CALL_NO_MOCK_EXPECTED, CALL_NO_MOCK_MESSAGE, SQL_NO_MOCK_EXPECTED, SQL_NO_MOCK_MESSAGE
+from .model import (CALL_NO_MOCK_EXPECTED, CALL_NO_MOCK_MESSAGE, DLI_NO_MOCK_EXPECTED, DLI_NO_MOCK_MESSAGE,
+                    DLI_STATUS_ACTUAL, DLI_STATUS_EXPECTED, DLI_STATUS_MESSAGE, SQL_NO_MOCK_EXPECTED,
+                    SQL_NO_MOCK_MESSAGE)
 
 RC_STOP = "CBLT-RC-STOP"      # RETURN-CODE at the first stop of the case
 RESUME = "CBLT-RESUME"        # the RUN in progress: where the copy goes on when it is called again
@@ -138,7 +141,7 @@ NOT_DISPLAY = re.compile(r"(?:COMP|COMPUTATIONAL)(?:-[1-6XN])?|BINARY(?:-(?:CHAR
 
 class Target:
     def __init__(self, key):
-        self.key = key              # ("PARAGRAPH", N) ("CALL", N) ("FILE", N) ("SQL", txt) ("CLOCK", "")
+        self.key = key              # ("PARAGRAPH", N) ("CALL", N) ("FILE", N) ("SQL", txt) ("DLI", txt) ("CLOCK", "")
         self.mocks = []             # declared mocks, in order
         self.plain = []             # the mocks with no WHEN (variant = position + 1)
         self.whens = []             # MOCK CALL ... WHEN variants, in the order of the suite (#79)
@@ -148,6 +151,7 @@ class Target:
         self.verify_whens = {}      # VERIFY CALL ... WHEN condition -> index into CBLT-HIT
         self.verify_lines = {}      # VERIFY CALL ... WHEN condition -> line of its first VERIFY
         self.sites = []
+        self.pattern = pattern_of(key[1]) if key[0] == "DLI" else None
 
     @property
     def kind(self):
@@ -186,13 +190,15 @@ def target_key(kind, name):
         return ("FILE", name.upper())
     if kind == "SQL":
         return ("SQL", re.sub(r"\s+", " ", (name or "").strip("'\"")).upper())
+    if kind == "DLI":
+        return ("DLI", parse_pattern(name).text())
     if kind == "STOP":
         return ("STOP", "")
     return ("CLOCK", "")
 
 
 def counter_op(kind):
-    return "" if kind in ("PARAGRAPH", "CALL", "SQL", "CLOCK", "STOP") else None
+    return "" if kind in ("PARAGRAPH", "CALL", "SQL", "DLI", "CLOCK", "STOP") else None
 
 
 def is_stop(p, st):
@@ -340,11 +346,14 @@ def classify_cases(suite, prog, entry):
 
 # ---------------------------------------------------------------- generator
 class Generator:
-    def __init__(self, suite, prog, exec_sql="precompiler"):
+    def __init__(self, suite, prog, exec_sql="precompiler", exec_dli="translator"):
         self.s, self.p = suite, prog
         # "mock": there is no precompiler, so no EXEC SQL is left in the copy
         # (see collect_sql_stubs and emit_sql)
         self.stub = exec_sql == "mock"
+        self.dli_stub = exec_dli == "mock"    # the same for EXEC DLI
+        self.has_dli = bool(prog.dli_sites())
+        self.dli_no_mock = False    # a command jumps to CBLT-DLI-NO-MOCK
         self.sql_checks = {}        # token idx of an SQL statement -> [(test, label, origin)] of WHENEVER
         self.sql_no_mock = False    # an SQL statement jumps to CBLT-SQL-NO-MOCK
         self.call_no_mock = False   # a CALL with WHEN variants jumps to CBLT-CALL-NO-MOCK
@@ -389,7 +398,7 @@ class Generator:
         for v in s.verifies:
             t = self.target(target_key(v.kind, v.name))
             v.target = t
-            v.op = "" if t.kind in ("PARAGRAPH", "CALL", "SQL", "CLOCK", "STOP") else v.kind.upper()
+            v.op = "" if t.kind in ("PARAGRAPH", "CALL", "SQL", "DLI", "CLOCK", "STOP") else v.kind.upper()
             if v.cond is not None and v.cond not in t.verify_whens:
                 t.verify_whens[v.cond] = None
                 t.verify_lines[v.cond] = v.line
@@ -472,6 +481,12 @@ class Generator:
                         t.sites.append(Site(t, st, "", {"text": text}))
                 if not t.sites:
                     warn("W304", kind="EXEC SQL", program=p.program_id)
+            elif t.kind == "DLI":
+                for st, text in p.dli_sites():
+                    if t.pattern.covers(parse_command(text)):
+                        t.sites.append(Site(t, st, "", {"text": text}))
+                if not t.sites:
+                    warn("W304", kind=f"EXEC DLI ({t.name})" if t.name else "EXEC DLI", program=p.program_id)
             elif t.kind == "CLOCK":
                 for st, kind, tgt in p.clock_sites():
                     t.sites.append(Site(t, st, kind, {"target": tgt}))
@@ -535,6 +550,8 @@ class Generator:
                         self.mocked_ranges.append((site.stmt.start, site.stmt.end))
         if self.stub:
             self.collect_sql_stubs()
+        if self.dli_stub:
+            self.collect_dli_stubs()
         # an ENTRY of the original gives the program one more name to be
         # called by, with USING items that have to be in LINKAGE. The copy
         # has those items in WORKING-STORAGE, and the original, compiled
@@ -544,6 +561,19 @@ class Generator:
             if st.verb == "ENTRY" and st.start not in self.sites_by_start:
                 self.sites_by_start[st.start] = [Site(None, st, "", {})]
 
+    def refuse_in_declaratives(self, interface, tool):
+        """The copy keeps the DECLARATIVES as written, and p.statements does
+        not have their statements: an EXEC there would reach the compiler."""
+        p = self.p
+        if p.declaratives:
+            d0, d1 = p.declaratives
+            at = next((j for j in range(d0, d1) if p.up(j) == "EXEC" and p.up(j + 1) == interface), None)
+            if at is not None:
+                f, n = self.origin(p.tokens[at].line)
+                raise InProgramError("E406", program=p.program_id,
+                                     detail=f"EXEC {interface} inside DECLARATIVES ({os.path.basename(f)}:{n}) is not "
+                                            f"supported without a {tool}")
+
     def collect_sql_stubs(self):
         """Without a precompiler every EXEC SQL of the PROCEDURE DIVISION is
         a site, mocked or not: no EXEC SQL is left in the copy. Along the way
@@ -551,14 +581,7 @@ class Generator:
         the source: each statement gets the checks of the last WHENEVER of
         each condition above it."""
         p = self.p
-        if p.declaratives:
-            d0, d1 = p.declaratives
-            sql = next((j for j in range(d0, d1) if p.up(j) == "EXEC" and p.up(j + 1) == "SQL"), None)
-            if sql is not None:
-                f, n = self.origin(p.tokens[sql].line)
-                raise InProgramError("E406", program=p.program_id,
-                                     detail=f"EXEC SQL inside DECLARATIVES ({os.path.basename(f)}:{n}) is not "
-                                            f"supported without a precompiler")
+        self.refuse_in_declaratives("SQL", "precompiler")
         active = {}
         for st, text in sorted(p.sql_sites(), key=lambda x: x[0].start):
             if sql_verb(text) == "WHENEVER":
@@ -567,6 +590,28 @@ class Generator:
             elif not sql_is_declaration(text):
                 self.sql_checks[st.start] = [(test, active[c][0], active[c][1]) for c, test in WHENEVER_TESTS
                                              if c in active and active[c][0]]
+            if st.start not in self.sites_by_start:
+                self.sites_by_start[st.start] = [Site(None, st, "", {"text": text})]
+            self.mocked_ranges.append((st.start, st.end))
+
+    def collect_dli_stubs(self):
+        """Without a translator every EXEC DLI of the PROCEDURE DIVISION is
+        a site, mocked or not: no EXEC DLI is left in the copy."""
+        p = self.p
+        self.refuse_in_declaratives("DLI", "translator")
+        for st, text in p.dli_sites():
+            command = parse_command(text)
+            f, n = self.origin(st.line)
+            where = f"{os.path.basename(f)}:{n}"
+            if command.function not in FUNCTIONS:
+                raise InProgramError("E406", program=p.program_id,
+                                     detail=f"EXEC DLI {command.function} ({where}): without a translator only "
+                                            f"{', '.join(FUNCTIONS)} can be mocked")
+            unknown = command.unknown_option()
+            if unknown:
+                raise InProgramError("E406", program=p.program_id,
+                                     detail=f"EXEC DLI {command.function} ({where}): the option {unknown} is not "
+                                            f"supported without a translator")
             if st.start not in self.sites_by_start:
                 self.sites_by_start[st.start] = [Site(None, st, "", {"text": text})]
             self.mocked_ranges.append((st.start, st.end))
@@ -910,6 +955,9 @@ class Generator:
         p, w = self.p, self.w
         st = sites[0].stmt
         o = self.origin(st.line)
+        if st.verb == "EXEC" and p.up(st.start + 1) == "DLI":
+            self.emit_dli(sites, st, indent)
+            return
         if st.verb == "EXEC":
             self.emit_sql(sites, st, indent)
             return
@@ -1212,6 +1260,78 @@ class Generator:
             w.b(f"GO TO {label}", wo, indent + 4)
             w.b("END-IF", wo, indent)
 
+    def emit_dli(self, sites, st, indent):
+        """An EXEC DLI, as emit_sql: the mocks of the targets that cover it
+        are tried in the order of Pattern.order. A mock starts from the DIB
+        of a successful command, and after it a DIBSTAT that would end the
+        program ends the test case."""
+        w = self.w
+        o = self.origin(st.line)
+        text = sites[0].details["text"]
+        command = parse_command(text)
+        tgts = [s.target for s in sites if s.target is not None]
+        for t in tgts:
+            self.emit_hit(t.counters[''], o, indent)
+        mocked = sorted((t for t in tgts if t.mocks), key=lambda t: t.pattern.order())
+        if not mocked:
+            if self.dli_stub:
+                self.emit_dli_no_mock(st, text, indent)
+            else:
+                self.emit_range(st.start, st.end, indent=indent, skip=st.start)
+            return
+        single = len(mocked) == 1
+        w.b(f"EVALUATE CBLT-MODE({mocked[0].mode})" if single else "EVALUATE TRUE", o, indent)
+        for t in mocked:
+            for m in t.mocks:
+                w.b(f"WHEN {m.variant}" if single else f"WHEN CBLT-MODE({t.mode}) = {m.variant}", o, indent)
+                self.emit_dib_reset(command, (self.s.file, m.line), indent + 4)
+                self.emit_dsl_body(m.body, m.line, indent + 4)
+                self.emit_dib_check(command, o, indent + 4)
+        w.b("WHEN OTHER", o, indent)
+        if self.dli_stub:
+            self.emit_dli_no_mock(st, text, indent + 4)
+        else:
+            self.emit_original(st, indent + 4)
+        w.b("END-EVALUATE", o, indent)
+
+    def emit_dib_reset(self, command, origin, indent):
+        """The fields that a command sets. The other three are the version
+        of the translator and the answer of a QUERY."""
+        w = self.w
+        w.b("MOVE SPACES TO DIBSTAT DIBSEGLV", origin, indent)
+        named = command.segment and command.function in NAMES_SEGMENT
+        w.b(f'MOVE "{command.segment}" TO DIBSEGM' if named else "MOVE SPACES TO DIBSEGM", origin, indent)
+        w.b("MOVE ZERO TO DIBKFBL", origin, indent)
+
+    def emit_dib_check(self, command, origin, indent):
+        """The actual value of the failed assert is the command and the
+        status, which results.build_run takes apart for CBLT-W317."""
+        w = self.w
+        w.b("EVALUATE DIBSTAT", origin, indent)
+        w.b('WHEN "  "', origin, indent)
+        for code in command.returned():
+            w.b(f'WHEN "{code}"', origin, indent)
+        w.b("CONTINUE", origin, indent + 4)
+        w.b("WHEN OTHER", origin, indent)
+        w.move_literal(cut(f"{DLI_STATUS_MESSAGE}{os.path.basename(origin[0])}:{origin[1]}", 60), "CBLT-MSG",
+                       origin, indent + 4)
+        w.move_literal(DLI_STATUS_EXPECTED, "CBLT-EXP", origin, indent + 4)
+        actual = command.label() + DLI_STATUS_ACTUAL
+        w.move_literal(actual, "CBLT-ACT", origin, indent + 4)
+        w.b(f"MOVE DIBSTAT TO CBLT-ACT({len(actual) + 1}:2)", origin, indent + 4)
+        w.b("GO TO CBLT-DLI-NO-MOCK", origin, indent + 4)
+        w.b("END-EVALUATE", origin, indent)
+        self.dli_no_mock = True
+
+    def emit_dli_no_mock(self, st, text, indent):
+        w = self.w
+        o = self.origin(st.line)
+        w.move_literal(cut(f"{DLI_NO_MOCK_MESSAGE}{os.path.basename(o[0])}:{o[1]}", 60), "CBLT-MSG", o, indent)
+        w.move_literal(DLI_NO_MOCK_EXPECTED, "CBLT-EXP", o, indent)
+        w.move_literal(cut(re.sub(r" (?=[()])|(?<=\() ", "", " ".join(text.split())), 60), "CBLT-ACT", o, indent)
+        w.b("GO TO CBLT-DLI-NO-MOCK", o, indent)
+        self.dli_no_mock = True
+
     def emit_sql_reset(self, origin, indent):
         """The SQLCA of a successful statement, for the fields the program
         has: a precompiled statement always sets them, so a mock that does
@@ -1498,9 +1618,21 @@ class Generator:
             lib_call(w, 'CALL "CBLTEQ" USING CBLT-CTX', None)
             w.b("ADD 1 TO CBLT-CASE-NR")
             w.b("GO TO CBLT-DISPATCH.")
+        if self.dli_no_mock:
+            w.a("CBLT-DLI-NO-MOCK.")
+            w.comment("CBLT: a DL/I command with no MOCK DLI, or with a DIBSTAT that")
+            w.comment("ends a program, and no database: the case fails and ends here")
+            lib_call(w, 'CALL "CBLTEQ" USING CBLT-CTX', None)
+            w.b("ADD 1 TO CBLT-CASE-NR")
+            w.b("GO TO CBLT-DISPATCH.")
 
     def emit_ws_items(self):
         w = self.w
+        if self.dli_stub and self.has_dli:
+            w.comment("CBLT: the DL/I Interface Block, with no translator")
+            w.a("01  DIBBLK.")
+            for name, picture, value in DIB_FIELDS:
+                w.b(f"05  {name:10s} {picture} VALUE {value}.")
         w.comment("CBLT: control items for cases and mocks")
         w.a("01  CBLT-CASE-NAME            PIC X(60).")
         w.a("01  CBLT-CASE-STAT            PIC X.")
@@ -1742,7 +1874,7 @@ class Generator:
         return w
 
 
-def generate(suite, prog_path, copy_dirs, with_coverage=False, exec_sql="precompiler"):
+def generate(suite, prog_path, copy_dirs, with_coverage=False, exec_sql="precompiler", exec_dli="translator"):
     """In-program copy of the suite, instrumented for portable coverage if
     with_coverage. exec_sql is the "exec_sql" of the profile: "mock" when
     no precompiler will see the copy. Returns (writer, coverage plan or
@@ -1751,7 +1883,7 @@ def generate(suite, prog_path, copy_dirs, with_coverage=False, exec_sql="precomp
         prog = Program(prog_path, copy_dirs, sql_stub=exec_sql == "mock")
     except ParseError as e:
         raise InProgramError("E404", detail=str(e))
-    g = Generator(suite, prog, exec_sql)
+    g = Generator(suite, prog, exec_sql, exec_dli)
     if with_coverage:
         g.cov = covmod.Plan(prog, keep_rc=g.keep_rc)
     return g.generate(), g.cov
